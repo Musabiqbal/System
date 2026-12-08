@@ -22,6 +22,25 @@ Or launch the built production preview server:
 npm.cmd run preview
 ```
 
+## Windows Desktop App
+
+Run **SYSTEM** directly as a native Windows desktop application without starting a separate localhost server:
+
+- **Install or run portable `.exe`**: Download `SYSTEM Setup 0.1.0.exe` (Windows installer) or `SYSTEM 0.1.0.exe` (standalone portable executable) from [GitHub Releases](https://github.com/Musabiqbal/System/releases).
+- **Run from source in Electron**:
+
+```powershell
+npm.cmd run app:start
+```
+
+- **Build Windows `.exe` installer & portable app**:
+
+```powershell
+npm.cmd run app:build
+```
+
+Built binaries are output to `release/` (`SYSTEM Setup 0.1.0.exe` and `SYSTEM 0.1.0.exe`). The desktop wrapper serves the offline production bundle from `app://system.local/index.html` and includes native speech synthesis (`/api/tts`) plus local Ollama bridging (`/api/ollama/*`).
+
 ## Email Sign-In & Sync
 
 - Click **Sign In** in the top bar (or under **Max AI & Config → Account & Sync**) to create an account or sign in with email and password.
@@ -43,4 +62,6 @@ npm.cmd run preview
 - `src/services/` — Max AI grounding engine, multi-provider router, conversational identity extractor, neural voice & quiet-hours alarms
 - `src/design-system/` — 5 visual themes (`Inventive Field Zine` default, `Cyan Lab Noir`, `Workshop Blueprint`, `Solaris Sketchpad`, `Midnight Circuit`)
 - `src/modules/` — Command Dashboard, Missions, Focus Mode, Wallet & Theme Armory, Quests & Analytics, Auth & Profile Setup, Max AI Hub, Notifications
+- `electron/` — Electron desktop main and preload runtime (`app://system.local`, neural TTS, and local Ollama bridge)
+- `build/` — Windows desktop icon assets (`icon.png`, `icon.ico`)
 - `supabase/migrations/` — `0001_initial_schema.sql` through `0005_user_workspaces.sql`
