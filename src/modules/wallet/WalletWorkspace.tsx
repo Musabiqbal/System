@@ -1,18 +1,23 @@
-import { useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import {
   ArrowRightLeft,
+  CalendarClock,
   CheckCircle2,
   Coins,
   Lock,
   Palette,
   PiggyBank,
+  Plus,
   SlidersHorizontal,
+  Trash2,
   UserPlus,
 } from 'lucide-react';
 import {
   calculateUnlockableRewardPaise,
   formatINR,
+  getDaysUntilDate,
   getDiscretionarySpendingCapacityPaise,
+  getLocalTodayYmd,
   getWalletSummary,
   recommendBudgetCaps,
   rupeesToPaise,
@@ -62,7 +67,12 @@ interface WalletWorkspaceProps {
     rail: 'cash' | 'online',
     amountPaise: number,
   ) => string | null;
-  onAdjustCap: (period: PoolPeriod, newCapPaise: number, reason: string) => void;
+  onAdjustCap: (
+    period: PoolPeriod,
+    newCapPaise: number,
+    reason: string,
+    syncRemainingToday?: boolean,
+  ) => void;
   onAddContact: (name: string) => void;
   onReceiveIncome: (params: {
     amountPaise: number;
@@ -70,6 +80,13 @@ interface WalletWorkspaceProps {
     method: 'cash' | 'online';
     description: string;
   }) => void;
+  onAddExpectedIncome: (params: {
+    expectedAmountPaise: number;
+    contactId: string;
+    expectedDate: string;
+    expectedPaymentMethod: 'cash' | 'online';
+  }) => void;
+  onDeleteExpectedIncome: (expectedId: string) => void;
   onReconcileExpected: (expectedId: string) => void;
   onPreviewTheme: (id: VisualDirectionId) => void;
   onUnlockTheme: (id: VisualDirectionId) => void;
@@ -100,6 +117,8 @@ export function WalletWorkspace({
   onAdjustCap,
   onAddContact,
   onReceiveIncome,
+  onAddExpectedIncome,
+  onDeleteExpectedIncome,
   onReconcileExpected,
   onPreviewTheme,
   onUnlockTheme,
@@ -130,14 +149,38 @@ export function WalletWorkspace({
   const [transferAmount, setTransferAmount] = useState('100');
 
   // Reconsider Budget form
-  const [revisePeriod, setRevisePeriod] = useState<PoolPeriod>('daily');
-  const [reviseCapRupees, setReviseCapRupees] = useState('35');
-  const [reviseReason, setReviseReason] = useState('Stretch balance smoothly until expected allowance');
+  const todayYmd = getLocalTodayYmd();
+  const nextPendingIncome = [...expectedIncomes]
+    .filter((i) => i.status === 'pending')
+    .sort((a, b) => a.expectedDate.localeCompare(b.expectedDate))[0];
+  const inferredDays = nextPendingIncome
+    ? getDaysUntilDate(nextPendingIncome.expectedDate, todayYmd)
+    : 12;
 
-  // Budget Recommendations Wizard inputs
-  const [wizKnownExpenses, setWizKnownExpenses] = useState('200');
-  const [wizSavingsReserve, setWizSavingsReserve] = useState('150');
-  const [wizDaysUntilIncome, setWizDaysUntilIncome] = useState('12');
+  const [revisePeriod, setRevisePeriod] = useState<PoolPeriod>('daily');
+  const [reviseCapRupees, setReviseCapRupees] = useState(
+    String(Math.round(pools.daily.capPaise / 100)),
+  );
+  const [reviseReason, setReviseReason] = useState(
+    'Sync daily cap to actual wallet & next expected income',
+  );
+  const [syncRemainingToday, setSyncRemainingToday] = useState(true);
+  const [showAllLedger, setShowAllLedger] = useState(false);
+
+  // Budget Recommendations Wizard inputs (0 deductions unless user enters reserves)
+  const [wizKnownExpenses, setWizKnownExpenses] = useState('0');
+  const [wizSavingsReserve, setWizSavingsReserve] = useState('0');
+  const [wizDaysUntilIncome, setWizDaysUntilIncome] = useState(String(inferredDays));
+
+  useEffect(() => {
+    if (nextPendingIncome) {
+      setWizDaysUntilIncome(String(getDaysUntilDate(nextPendingIncome.expectedDate, todayYmd)));
+    }
+  }, [nextPendingIncome?.expectedDate, todayYmd]);
+
+  useEffect(() => {
+    setReviseCapRupees(String(Math.round(pools[revisePeriod].capPaise / 100)));
+  }, [revisePeriod, pools.daily.capPaise, pools.weekly.capPaise, pools.monthly.capPaise]);
 
   // Savings target inline edit
   const [editingGoal, setEditingGoal] = useState(false);
@@ -146,11 +189,22 @@ export function WalletWorkspace({
   );
 
   // Income & Contacts form
+  const defaultFutureDate = (() => {
+    const dt = new Date();
+    dt.setDate(dt.getDate() + 12);
+    return getLocalTodayYmd(dt);
+  })();
   const [newContactName, setNewContactName] = useState('');
   const [incomeAmount, setIncomeAmount] = useState('500');
   const [incomeContactId, setIncomeContactId] = useState(contacts[0]?.id ?? 'c-dad');
   const [incomeMethod, setIncomeMethod] = useState<'cash' | 'online'>('online');
   const [incomeDesc, setIncomeDesc] = useState('Pocket allowance');
+
+  // Schedule Expected Future Income form
+  const [expAmount, setExpAmount] = useState('1000');
+  const [expContactId, setExpContactId] = useState(contacts[0]?.id ?? 'c-dad');
+  const [expMethod, setExpMethod] = useState<'cash' | 'online'>('online');
+  const [expDate, setExpDate] = useState(defaultFutureDate);
 
   const activeIncomeContactId = contacts.some((c) => c.id === incomeContactId)
     ? incomeContactId
@@ -447,24 +501,46 @@ export function WalletWorkspace({
 
               {/* Recent Ledger & Reward XP History */}
               <div className="pt-2 space-y-2">
-                <div className="font-mono text-[10px] uppercase opacity-60">Recent Transactions</div>
-                {transactions.slice(0, 3).map((tx) => (
-                  <div
-                    key={tx.id}
-                    className={`${tokens.mutedPanelClass} px-3 py-1.5 flex items-center justify-between text-xs`}
-                  >
-                    <span className="truncate">{tx.categoryOrReason}</span>
-                    <span className="font-mono shrink-0">
-                      {tx.kind === 'income' ? '+' : '-'}
-                      {formatINR(tx.totalAmountPaise)}
-                    </span>
-                  </div>
-                ))}
+                <div className="flex items-center justify-between">
+                  <span className="font-mono text-[10px] uppercase opacity-60">
+                    Transaction History ({transactions.length})
+                  </span>
+                  {transactions.length > 3 && (
+                    <button
+                      type="button"
+                      onClick={() => setShowAllLedger((v) => !v)}
+                      className={`font-mono text-[10px] ${tokens.accentBlue} hover:underline`}
+                    >
+                      {showAllLedger ? 'Show recent' : `Show all (${transactions.length})`}
+                    </button>
+                  )}
+                </div>
+                {transactions.length === 0 ? (
+                  <p className={`text-xs ${tokens.textMuted}`}>No transactions logged yet.</p>
+                ) : (
+                  (showAllLedger ? transactions : transactions.slice(0, 4)).map((tx) => (
+                    <div
+                      key={tx.id}
+                      className={`${tokens.mutedPanelClass} px-3 py-1.5 flex items-center justify-between text-xs gap-2`}
+                    >
+                      <span className="truncate">
+                        {tx.categoryOrReason}{' '}
+                        <span className={`font-mono text-[10px] ${tokens.textMuted}`}>
+                          · {tx.occurredAt.slice(0, 10)} ({tx.paymentMethod})
+                        </span>
+                      </span>
+                      <span className="font-mono shrink-0">
+                        {tx.kind === 'income' ? '+' : '-'}
+                        {formatINR(tx.totalAmountPaise)}
+                      </span>
+                    </div>
+                  ))
+                )}
 
                 <div className="font-mono text-[10px] uppercase opacity-60 pt-1">
-                  Spendable Reward XP Ledger
+                  Spendable Reward XP Ledger ({rewardXpLedger.length})
                 </div>
-                {rewardXpLedger.slice(0, 3).map((entry) => (
+                {(showAllLedger ? rewardXpLedger : rewardXpLedger.slice(0, 3)).map((entry) => (
                   <div
                     key={entry.id}
                     className={`${tokens.mutedPanelClass} px-3 py-1.5 flex items-center justify-between text-xs`}
@@ -574,13 +650,17 @@ export function WalletWorkspace({
           <form
             onSubmit={(e) => {
               e.preventDefault();
+              const nextCapPaise = rupeesToPaise(Number(reviseCapRupees) || 0);
               onAdjustCap(
                 revisePeriod,
-                rupeesToPaise(Number(reviseCapRupees) || 0),
+                nextCapPaise,
                 reviseReason,
+                syncRemainingToday,
               );
               setStatusMsg(
-                `Updated ${revisePeriod} cap prospectively; existing pool balance preserved.`,
+                syncRemainingToday
+                  ? `Updated ${revisePeriod} cap & live today limit to ${formatINR(nextCapPaise)}.`
+                  : `Updated ${revisePeriod} cap prospectively to ${formatINR(nextCapPaise)}; existing balance preserved.`,
               );
             }}
             className={`${tokens.cardElevatedClass} p-5 space-y-3`}
@@ -588,36 +668,41 @@ export function WalletWorkspace({
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h3 className="font-display font-bold text-base flex items-center gap-2">
                 <SlidersHorizontal className={`w-4 h-4 ${tokens.accentBlue}`} />
-                Reconsider Budget (Prospective)
+                Daily Limit &amp; Budget Calculator
               </h3>
-              <span className={`font-mono text-xs ${tokens.accentCyan}`}>
-                Suggested Daily: {formatINR(rec.suggestedDailyCapPaise)}/day
+              <span className={`font-mono text-xs font-bold ${tokens.accentCyan}`}>
+                Wallet Math: {formatINR(summary.availablePaise)} ÷ {Math.max(1, Number(wizDaysUntilIncome) || 1)}d ={' '}
+                {formatINR(rec.suggestedDailyCapPaise)}/day
               </span>
             </div>
 
             <p className={`text-xs ${tokens.textSecondary}`}>
-              Changing a cap applies prospectively only—your existing rollover balance and transaction history remain intact.
+              {nextPendingIncome
+                ? `Next expected income (${nextPendingIncome.expectedDate}) is in ${inferredDays} day${inferredDays === 1 ? '' : 's'}. Compute your daily safe limit below or edit any cap directly.`
+                : 'Uses your live Cash + Online wallet balance divided cleanly by days until next expected income.'}
             </p>
 
             {/* Budget Recommendation Calculator */}
-            <div className={`${tokens.mutedPanelClass} p-3 space-y-2`}>
+            <div className={`${tokens.mutedPanelClass} p-3 space-y-2.5`}>
               <div className="font-mono text-[11px] uppercase opacity-75">
-                Budget Recommendation Inputs (uses actual {formatINR(summary.availablePaise)} available)
+                Live Calculation ({formatINR(summary.availablePaise)} Cash + Online available · Savings Locker separate)
               </div>
               <div className="grid grid-cols-3 gap-2 text-xs font-mono">
                 <label className="space-y-1">
-                  <span className="text-[10px] opacity-70">Upcoming Expenses ₹</span>
+                  <span className="text-[10px] opacity-70">Fixed Expenses ₹</span>
                   <input
                     type="number"
+                    min={0}
                     value={wizKnownExpenses}
                     onChange={(e) => setWizKnownExpenses(e.target.value)}
                     className={`${tokens.inputClass} w-full px-2 py-1`}
                   />
                 </label>
                 <label className="space-y-1">
-                  <span className="text-[10px] opacity-70">Savings Reserve ₹</span>
+                  <span className="text-[10px] opacity-70">Extra Reserve ₹</span>
                   <input
                     type="number"
+                    min={0}
                     value={wizSavingsReserve}
                     onChange={(e) => setWizSavingsReserve(e.target.value)}
                     className={`${tokens.inputClass} w-full px-2 py-1`}
@@ -636,21 +721,24 @@ export function WalletWorkspace({
               </div>
               <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-mono pt-1">
                 <span>
-                  Suggested: <strong>{formatINR(rec.suggestedDailyCapPaise)}/d</strong> ·{' '}
-                  <strong>{formatINR(rec.suggestedWeeklyCapPaise)}/w</strong> ·{' '}
-                  <strong>{formatINR(rec.suggestedMonthlyCapPaise)}/m</strong>
+                  Calculated Caps: <strong>{formatINR(rec.suggestedDailyCapPaise)}/day</strong> ·{' '}
+                  <strong>{formatINR(rec.suggestedWeeklyCapPaise)}/wk</strong> ·{' '}
+                  <strong>{formatINR(rec.suggestedMonthlyCapPaise)}/mo</strong>
                 </span>
                 <button
                   type="button"
                   onClick={() => {
-                    onAdjustCap('daily', rec.suggestedDailyCapPaise, 'Applied budget recommendation');
-                    onAdjustCap('weekly', rec.suggestedWeeklyCapPaise, 'Applied budget recommendation');
-                    onAdjustCap('monthly', rec.suggestedMonthlyCapPaise, 'Applied budget recommendation');
-                    setStatusMsg('Applied recommended Daily, Weekly & Monthly caps prospectively.');
+                    onAdjustCap('daily', rec.suggestedDailyCapPaise, 'Synced daily limit to wallet & days to income', true);
+                    onAdjustCap('weekly', rec.suggestedWeeklyCapPaise, 'Synced weekly limit to wallet', true);
+                    onAdjustCap('monthly', rec.suggestedMonthlyCapPaise, 'Synced monthly limit to wallet', true);
+                    setReviseCapRupees(String(Math.round(rec.suggestedDailyCapPaise / 100)));
+                    setStatusMsg(
+                      `Synced Daily Limit to ${formatINR(rec.suggestedDailyCapPaise)}/day (${formatINR(summary.availablePaise)} ÷ ${Math.max(1, Number(wizDaysUntilIncome) || 1)} days).`,
+                    );
                   }}
-                  className={`${tokens.secondaryButtonClass} px-2.5 py-1 text-[11px]`}
+                  className={`${tokens.primaryButtonClass} px-3 py-1.5 text-[11px]`}
                 >
-                  Apply All 3 Caps
+                  Sync All 3 Caps ({formatINR(rec.suggestedDailyCapPaise)}/day)
                 </button>
               </div>
             </div>
@@ -667,6 +755,7 @@ export function WalletWorkspace({
               </select>
               <input
                 type="number"
+                min={0}
                 value={reviseCapRupees}
                 onChange={(e) => setReviseCapRupees(e.target.value)}
                 placeholder="New cap ₹"
@@ -681,9 +770,19 @@ export function WalletWorkspace({
               />
             </div>
 
-            <button type="submit" className={`${tokens.primaryButtonClass} px-4 py-2`}>
-              Approve Prospective Cap Change
-            </button>
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <label className="flex items-center gap-2 text-xs font-mono cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={syncRemainingToday}
+                  onChange={(e) => setSyncRemainingToday(e.target.checked)}
+                />
+                Apply to today&apos;s live remaining limit too (updates Spendable Today immediately)
+              </label>
+              <button type="submit" className={`${tokens.primaryButtonClass} px-4 py-2`}>
+                Save {revisePeriod.charAt(0).toUpperCase() + revisePeriod.slice(1)} Limit
+              </button>
+            </div>
 
             {capHistory.length > 0 && (
               <div className="pt-2 space-y-1">
@@ -782,48 +881,139 @@ export function WalletWorkspace({
             </form>
           </div>
 
-          {/* Expected Income Reconciliation */}
-          <div className={`${tokens.cardClass} p-5 space-y-3`}>
-            <h3 className="font-display font-bold text-base">Expected Future Income</h3>
-            <p className={`text-xs ${tokens.textMuted}`}>
-              Never included in spendable wallet balances until you reconcile it as received.
-            </p>
+          {/* Expected Income Schedule & Reconciliation */}
+          <div className={`${tokens.cardClass} p-5 space-y-4`}>
+            <div>
+              <h3 className="font-display font-bold text-base flex items-center gap-2">
+                <CalendarClock className={`w-4 h-4 ${tokens.accentCyan}`} />
+                Expected Future Income
+              </h3>
+              <p className={`text-xs mt-0.5 ${tokens.textMuted}`}>
+                Schedule upcoming allowance/income so Budget Calculator knows exact days left—balances stay separate until reconciled.
+              </p>
+            </div>
+
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                const amtPaise = rupeesToPaise(Number(expAmount) || 0);
+                if (amtPaise <= 0 || !expDate) return;
+                onAddExpectedIncome({
+                  expectedAmountPaise: amtPaise,
+                  contactId: contacts.some((c) => c.id === expContactId)
+                    ? expContactId
+                    : (contacts[0]?.id ?? 'c-dad'),
+                  expectedPaymentMethod: expMethod,
+                  expectedDate: expDate,
+                });
+                const days = getDaysUntilDate(expDate, todayYmd);
+                setStatusMsg(
+                  `Scheduled expected income in ${days} day${days === 1 ? '' : 's'} (${expDate}). Daily cap wizard updated.`,
+                );
+              }}
+              className={`${tokens.mutedPanelClass} p-3 space-y-2.5`}
+            >
+              <div className="font-mono text-[10px] uppercase opacity-75">
+                + Schedule Expected Income ({getDaysUntilDate(expDate, todayYmd)} days from today)
+              </div>
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                <input
+                  type="number"
+                  min={1}
+                  value={expAmount}
+                  onChange={(e) => setExpAmount(e.target.value)}
+                  placeholder="Amount ₹"
+                  className={`${tokens.inputClass} px-2.5 py-1.5 text-xs font-mono`}
+                />
+                <select
+                  value={contacts.some((c) => c.id === expContactId) ? expContactId : (contacts[0]?.id ?? 'c-dad')}
+                  onChange={(e) => setExpContactId(e.target.value)}
+                  className={`${tokens.inputClass} px-2 py-1.5 text-xs`}
+                >
+                  {contacts.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.name}
+                    </option>
+                  ))}
+                </select>
+                <select
+                  value={expMethod}
+                  onChange={(e) => setExpMethod(e.target.value as 'cash' | 'online')}
+                  className={`${tokens.inputClass} px-2 py-1.5 text-xs font-mono`}
+                >
+                  <option value="online">Online</option>
+                  <option value="cash">Cash</option>
+                </select>
+                <input
+                  type="date"
+                  value={expDate}
+                  onChange={(e) => setExpDate(e.target.value)}
+                  className={`${tokens.inputClass} px-2 py-1.5 text-xs font-mono`}
+                />
+              </div>
+              <button
+                type="submit"
+                className={`${tokens.secondaryButtonClass} px-3 py-1.5 flex items-center gap-1.5 text-xs`}
+              >
+                <Plus className="w-3.5 h-3.5" />
+                Schedule Expected Income
+              </button>
+            </form>
+
             <div className="space-y-2.5">
-              {expectedIncomes.map((inc) => {
-                const contact = contacts.find((c) => c.id === inc.contactId);
-                return (
-                  <div
-                    key={inc.id}
-                    className={`${tokens.mutedPanelClass} p-3 flex items-center justify-between gap-3`}
-                  >
-                    <div>
-                      <div className="font-display font-semibold text-sm">
-                        {contact?.name ?? 'Source'} · {formatINR(inc.expectedAmountPaise)}
+              {expectedIncomes.length === 0 ? (
+                <p className={`text-xs ${tokens.textMuted}`}>
+                  No expected income scheduled yet. Add one above so your daily spending cap divides cleanly across remaining days.
+                </p>
+              ) : (
+                expectedIncomes.map((inc) => {
+                  const contact = contacts.find((c) => c.id === inc.contactId);
+                  const daysAway = getDaysUntilDate(inc.expectedDate, todayYmd);
+                  return (
+                    <div
+                      key={inc.id}
+                      className={`${tokens.mutedPanelClass} p-3 flex items-center justify-between gap-3`}
+                    >
+                      <div>
+                        <div className="font-display font-semibold text-sm">
+                          {contact?.name ?? 'Source'} · {formatINR(inc.expectedAmountPaise)}
+                        </div>
+                        <div className={`font-mono text-[11px] ${tokens.textMuted}`}>
+                          Expected {inc.expectedDate} (in {daysAway}d) · {inc.expectedPaymentMethod} ·{' '}
+                          {inc.status}
+                        </div>
                       </div>
-                      <div className={`font-mono text-[11px] ${tokens.textMuted}`}>
-                        Expected {inc.expectedDate} · {inc.expectedPaymentMethod} · {inc.status}
+                      <div className="flex items-center gap-2 shrink-0">
+                        {inc.status === 'pending' ? (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              onReconcileExpected(inc.id);
+                              setStatusMsg('Reconciled expected income into live wallet!');
+                            }}
+                            className={`${tokens.primaryButtonClass} px-3 py-1.5 flex items-center gap-1`}
+                          >
+                            <CheckCircle2 className="w-3.5 h-3.5" />
+                            Reconcile
+                          </button>
+                        ) : (
+                          <span className={`${tokens.badgeClass} ${tokens.tagCyanClass}`}>
+                            Reconciled
+                          </span>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => onDeleteExpectedIncome(inc.id)}
+                          aria-label="Delete expected income"
+                          className={`p-1.5 ${tokens.accentRed} hover:opacity-80`}
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
                       </div>
                     </div>
-                    {inc.status === 'pending' ? (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          onReconcileExpected(inc.id);
-                          setStatusMsg('Reconciled expected income into live wallet!');
-                        }}
-                        className={`${tokens.primaryButtonClass} px-3 py-1.5 flex items-center gap-1`}
-                      >
-                        <CheckCircle2 className="w-3.5 h-3.5" />
-                        Reconcile
-                      </button>
-                    ) : (
-                      <span className={`${tokens.badgeClass} ${tokens.tagCyanClass}`}>
-                        Reconciled
-                      </span>
-                    )}
-                  </div>
-                );
-              })}
+                  );
+                })
+              )}
             </div>
           </div>
         </div>

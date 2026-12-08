@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import {
+  BellRing,
   Bot,
   CheckSquare,
   Compass,
@@ -11,6 +12,7 @@ import {
   Timer,
   UserCheck,
   Wallet,
+  X,
 } from 'lucide-react';
 import {
   advanceBudgetPoolPeriod,
@@ -19,20 +21,28 @@ import {
   archiveCurrentSeason,
   calculateDailyEfficiency,
   calculateRewardXpCostForPurchase,
+  cleanAndClassifyTaskInput,
   completeMissionIdempotent,
   confirmDailyPlan,
   evaluateAchievements,
+  getLocalTodayYmd,
+  getTaskTypeMeta,
   isWithinQuietHours,
   purchaseThemeUnlock,
   transferBetweenWalletAndSavings,
   undoMissionCompletion,
   type AiChatMessage,
   type AiSuggestion,
+  type FocusSession,
   type Mission,
   type MissionCategory,
   type MissionRatings,
+  type MissionTaskType,
   type PaymentMethod,
   type PoolPeriod,
+  type Quest,
+  type QuestType,
+  type SavedAudioStation,
   type SeasonConfig,
   type SystemNotification,
   type UserIdentityDossier,
@@ -58,7 +68,13 @@ import { ProgressAndAnalyticsView } from './modules/analytics/ProgressAndAnalyti
 import { HamsterAiHub } from './modules/ai-hamster/HamsterAiHub';
 import { HamsterCompanionDock } from './modules/ai-hamster/HamsterCompanionDock';
 import type { HamsterContextProp, HamsterMood } from './modules/ai-hamster/HamsterMascotSvg';
-import type { MaxSystemSnapshot } from './services/aiAssistantService';
+import {
+  buildWorkspaceCleanupSuggestion,
+  generateDailyQuote,
+  type MaxSystemSnapshot,
+  type WorkspaceCleanupChange,
+} from './services/aiAssistantService';
+import { triggerNotificationAlert } from './services/alarmAudioService';
 import { NotificationCenterPanel } from './modules/notifications/NotificationCenterPanel';
 import {
   PersonalProfileModal,
@@ -107,6 +123,11 @@ export function App() {
   const [mobileCaptureOpen, setMobileCaptureOpen] = useState(false);
   const [mobileCaptureText, setMobileCaptureText] = useState('');
   const [profileModalOpen, setProfileModalOpen] = useState(false);
+  const [activeAlarm, setActiveAlarm] = useState<{
+    missionId: string;
+    title: string;
+    time: string;
+  } | null>(null);
 
   const tokens = VISUAL_DIRECTIONS[direction];
   const isLockedPreview = !state.unlockedThemes.includes(direction);
@@ -121,6 +142,72 @@ export function App() {
   const dailyEfficiency = calculateDailyEfficiency(state.dailyPlan, todayMissions);
   const inboxCount = state.missions.filter((m) => m.status === 'Inbox').length;
 
+  // Keep local dailyPlan.date synced on calendar change for live workspaces
+  useEffect(() => {
+    if (state.isDemoData) return;
+    const localToday = getLocalTodayYmd();
+    if (state.dailyPlan.date !== localToday) {
+      setState((prev) => ({
+        ...prev,
+        dailyPlan: {
+          ...prev.dailyPlan,
+          date: localToday,
+        },
+      }));
+    }
+  }, [state.isDemoData, state.dailyPlan.date]);
+
+  // Live scheduled mission alarm loop
+  useEffect(() => {
+    const checkAlarms = () => {
+      const now = new Date();
+      const todayYmd = getLocalTodayYmd(now);
+      const nowMins = now.getHours() * 60 + now.getMinutes();
+
+      const due = state.missions.find((m) => {
+        if (m.status === 'Completed' || m.status === 'Archived') return false;
+        if (!m.scheduledTime || m.reminderEnabled === false || m.reminderFiredAt) return false;
+        if (m.scheduledDate && m.scheduledDate !== todayYmd) return false;
+        const [hh, mm] = m.scheduledTime.split(':').map(Number);
+        if (Number.isNaN(hh) || Number.isNaN(mm)) return false;
+        const triggerMins = hh * 60 + mm - (m.reminderMinutesBefore ?? 0);
+        return nowMins >= triggerMins && nowMins - triggerMins <= 120;
+      });
+
+      if (!due || !due.scheduledTime) return;
+      const nowIso = now.toISOString();
+      const notif: SystemNotification = {
+        id: `n-alarm-${due.id}-${Date.now()}`,
+        title: `⏰ Task Alarm · ${due.emoji ? `${due.emoji} ` : ''}${due.title}`,
+        body: `Scheduled at ${due.scheduledTime}${due.scheduledDate ? ` (${due.scheduledDate})` : ''}.`,
+        priority: 'alarm',
+        category: 'mission',
+        createdAt: nowIso,
+        read: false,
+      };
+      const alertRes = triggerNotificationAlert(notif, state.quietHours);
+      setActiveAlarm({
+        missionId: due.id,
+        title: `${due.emoji ? `${due.emoji} ` : ''}${due.title}`,
+        time: due.scheduledTime,
+      });
+      setState((prev) => ({
+        ...prev,
+        missions: prev.missions.map((m) =>
+          m.id === due.id ? { ...m, reminderFiredAt: nowIso } : m,
+        ),
+        notifications: [
+          { ...notif, audioSuppressedByQuietHours: alertRes.suppressedByQuietHours },
+          ...prev.notifications,
+        ],
+      }));
+    };
+
+    checkAlarms();
+    const id = window.setInterval(checkAlarms, 15000);
+    return () => window.clearInterval(id);
+  }, [state.missions, state.quietHours]);
+
   const celebrateBriefly = (msg: string) => {
     setHamsterMood('celebrating');
     setHamsterStatus(msg);
@@ -131,20 +218,29 @@ export function App() {
   };
 
   const handleCaptureTitle = (title: string) => {
+    const refined = cleanAndClassifyTaskInput(title, state.dailyPlan.date);
+    const meta = getTaskTypeMeta(refined.taskType);
     const newMission: Mission = {
       id: `m-${Date.now()}`,
       title,
-      category: 'Personal',
-      ratings: { difficulty: 2, time: 2, importance: 2, effort: 2 },
-      priority: 'medium',
+      emoji: refined.emoji || meta.emoji,
+      category: refined.category,
+      taskType: refined.taskType,
+      tags: refined.tags,
+      ratings: refined.ratings,
+      priority: meta.defaultPriority,
       status: 'Inbox',
+      scheduledDate: refined.scheduledDate,
+      scheduledTime: refined.scheduledTime,
+      reminderEnabled: Boolean(refined.scheduledTime),
       subtasks: [],
-      isRewardEligible: false,
+      isRewardEligible: refined.isRewardEligible,
       wasInConfirmedPlan: false,
+      recurring: refined.recurringDaily ? { frequency: 'daily', interval: 1 } : undefined,
       createdAt: new Date().toISOString(),
     };
     setState((prev) => ({ ...prev, missions: [newMission, ...prev.missions] }));
-    setHamsterStatus(`Captured "${title}" → Inbox`);
+    setHamsterStatus(`Captured ${newMission.emoji ?? ''} "${title}" → Inbox`);
   };
 
   const handleToggleComplete = (missionId: string) => {
@@ -345,12 +441,44 @@ export function App() {
       const p = s.payload as {
         createTitle?: string;
         missionId?: string;
+        refinedTitle?: string;
+        emoji?: string;
+        taskType?: MissionTaskType;
+        tags?: string[];
         category?: MissionCategory;
         ratings?: MissionRatings;
+        priority?: Mission['priority'];
         isRewardEligible?: boolean;
+        scheduledDate?: string;
+        scheduledTime?: string;
+        reminderEnabled?: boolean;
+        recurring?: Mission['recurring'];
+        status?: Mission['status'];
       };
       if (p.createTitle) {
-        handleCaptureTitle(p.createTitle);
+        const meta = getTaskTypeMeta(p.taskType);
+        const targetStatus = p.status ?? (p.scheduledTime || p.taskType === 'main_story' ? 'Planned' : 'Inbox');
+        const created: Mission = {
+          id: `m-${Date.now()}`,
+          title: p.createTitle,
+          emoji: p.emoji || meta.emoji,
+          category: p.category ?? 'Personal',
+          taskType: p.taskType ?? 'side_quest',
+          tags: p.tags ?? [],
+          ratings: p.ratings ?? { difficulty: 2, time: 2, importance: 3, effort: 2 },
+          priority: p.priority ?? meta.defaultPriority,
+          status: targetStatus,
+          scheduledDate: p.scheduledDate || state.dailyPlan.date,
+          scheduledTime: p.scheduledTime,
+          reminderEnabled: p.reminderEnabled ?? Boolean(p.scheduledTime),
+          subtasks: [],
+          isRewardEligible: p.isRewardEligible ?? meta.rewardEligible,
+          wasInConfirmedPlan: targetStatus === 'Planned' && !state.dailyPlan.isConfirmed,
+          recurring: p.recurring,
+          createdAt: new Date().toISOString(),
+        };
+        setState((prev) => ({ ...prev, missions: [created, ...prev.missions] }));
+        celebrateBriefly(`Created ${created.emoji ?? ''} "${created.title}"`);
       } else if (p.missionId && p.category && p.ratings) {
         setState((prev) => ({
           ...prev,
@@ -358,16 +486,49 @@ export function App() {
             m.id === p.missionId
               ? {
                   ...m,
+                  title: p.refinedTitle || m.title,
+                  emoji: p.emoji || m.emoji,
+                  taskType: p.taskType || m.taskType,
+                  tags: p.tags && p.tags.length > 0 ? p.tags : m.tags,
                   category: p.category!,
                   ratings: p.ratings!,
                   isRewardEligible: Boolean(p.isRewardEligible),
+                  scheduledTime: p.scheduledTime || m.scheduledTime,
+                  reminderEnabled: p.scheduledTime ? true : m.reminderEnabled,
+                  recurring: p.recurring || m.recurring,
                   status: 'Planned',
-                  scheduledDate: prev.dailyPlan.date,
+                  scheduledDate: m.scheduledDate || prev.dailyPlan.date,
                 }
               : m,
           ),
         }));
       }
+    } else if (s.kind === 'organize_workspace' && s.payload) {
+      const p = s.payload as { changes: WorkspaceCleanupChange[] };
+      const byId = new Map(p.changes.map((c) => [c.missionId, c]));
+      setState((prev) => ({
+        ...prev,
+        missions: prev.missions.map((m) => {
+          const ch = byId.get(m.id);
+          if (!ch) return m;
+          return {
+            ...m,
+            title: ch.nextTitle,
+            emoji: ch.emoji,
+            category: ch.category,
+            taskType: ch.taskType,
+            tags: ch.tags,
+            ratings: ch.ratings,
+            priority: ch.priority,
+            isRewardEligible: ch.isRewardEligible,
+            scheduledDate: ch.scheduledDate || m.scheduledDate,
+            scheduledTime: ch.scheduledTime || m.scheduledTime,
+            reminderEnabled: Boolean(ch.scheduledTime || m.scheduledTime),
+            status: m.status === 'Inbox' ? 'Planned' : m.status,
+          };
+        }),
+      }));
+      celebrateBriefly(`Organized ${p.changes.length} tasks!`);
     } else if (s.kind === 'subtasks' && s.payload) {
       const p = s.payload as { missionId: string; subtasks: string[] };
       setState((prev) => ({
@@ -389,18 +550,21 @@ export function App() {
         ),
       }));
     } else if (s.kind === 'budget_reconsider' && s.payload) {
-      const p = s.payload as { suggestedDailyCapPaise: number };
+      const p = s.payload as { suggestedDailyCapPaise: number; syncRemainingToday?: boolean };
       setState((prev) => {
         const revised = applyProspectiveCapChange(
           prev.pools.daily,
           p.suggestedDailyCapPaise,
-          'Approved Max AI Reconsider Budget suggestion',
+          'Approved Max AI Daily Cap Sync',
           new Date().toISOString(),
           `adj-${Date.now()}`,
         );
+        const syncedPool = p.syncRemainingToday
+          ? { ...revised.pool, remainingPaise: revised.pool.capPaise }
+          : revised.pool;
         return {
           ...prev,
-          pools: { ...prev.pools, daily: revised.pool },
+          pools: { ...prev.pools, daily: syncedPool },
           capHistory: [revised.record, ...prev.capHistory],
         };
       });
@@ -499,6 +663,33 @@ export function App() {
 
   const effectiveMood: HamsterMood =
     hamsterMood !== 'idle' ? hamsterMood : isQuietNow ? 'sleeping' : 'idle';
+
+  // Ensure a fresh Daily Quote exists for today using chat & mission context
+  useEffect(() => {
+    const today = getLocalTodayYmd();
+    if (state.dailyQuote?.date === today) return;
+    let cancelled = false;
+    void generateDailyQuote(maxSnapshot).then((quote) => {
+      if (cancelled) return;
+      setState((prev) => ({ ...prev, dailyQuote: quote }));
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [state.dailyQuote?.date]);
+
+  const handleRefreshDailyQuote = async () => {
+    const quote = await generateDailyQuote(maxSnapshot);
+    setState((prev) => ({ ...prev, dailyQuote: quote }));
+  };
+
+  const handleDeleteMission = (id: string) => {
+    setState((prev) => ({
+      ...prev,
+      missions: prev.missions.filter((m) => m.id !== id),
+    }));
+    setHamsterStatus('Mission deleted');
+  };
 
   const contextProp: HamsterContextProp =
     route === 'dashboard'
@@ -645,6 +836,74 @@ export function App() {
 
         {/* Spacious Content Surface */}
         <main className="flex-1 p-4 sm:p-6 lg:p-8 pb-28 md:pb-24 min-w-0">
+          {activeAlarm && (
+            <div
+              className={`${tokens.cardElevatedClass} mb-5 px-4 py-3 flex flex-wrap items-center justify-between gap-3 border-2`}
+            >
+              <div className="flex items-center gap-2.5 min-w-0">
+                <BellRing className={`w-5 h-5 shrink-0 ${tokens.accentOrange}`} />
+                <div className="min-w-0">
+                  <div className="font-display font-bold text-sm truncate">
+                    Alarm · {activeAlarm.title}
+                  </div>
+                  <div className={`font-mono text-[11px] ${tokens.textMuted}`}>
+                    Scheduled for {activeAlarm.time}
+                  </div>
+                </div>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setFocusTargetMissionId(activeAlarm.missionId);
+                    setRoute('focus');
+                    setActiveAlarm(null);
+                  }}
+                  className={`${tokens.primaryButtonClass} px-3 py-1.5 text-xs`}
+                >
+                  Start Focus
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const target = state.missions.find((m) => m.id === activeAlarm.missionId);
+                    if (target) {
+                      const d = new Date(Date.now() + 10 * 60_000);
+                      const nextTime = `${String(d.getHours()).padStart(2, '0')}:${String(
+                        d.getMinutes(),
+                      ).padStart(2, '0')}`;
+                      setState((prev) => ({
+                        ...prev,
+                        missions: prev.missions.map((m) =>
+                          m.id === target.id
+                            ? {
+                                ...m,
+                                scheduledDate: getLocalTodayYmd(d),
+                                scheduledTime: nextTime,
+                                reminderFiredAt: undefined,
+                              }
+                            : m,
+                        ),
+                      }));
+                    }
+                    setActiveAlarm(null);
+                  }}
+                  className={`${tokens.secondaryButtonClass} px-2.5 py-1.5 text-xs`}
+                >
+                  Snooze +10m
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setActiveAlarm(null)}
+                  aria-label="Dismiss alarm"
+                  className={`p-1 ${tokens.textMuted} hover:opacity-100`}
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+          )}
+
           {route === 'dashboard' && (
             <DashboardOverview
               player={state.player}
@@ -655,6 +914,7 @@ export function App() {
               quests={state.quests}
               wallet={state.wallet}
               pools={state.pools}
+              dailyQuote={state.dailyQuote}
               tokens={tokens}
               onCaptureTitle={handleCaptureTitle}
               onToggleComplete={handleToggleComplete}
@@ -665,6 +925,8 @@ export function App() {
                   missions: prev.missions.map((m) => (m.id === id ? { ...m, ...patch } : m)),
                 }))
               }
+              onDeleteMission={handleDeleteMission}
+              onRefreshDailyQuote={handleRefreshDailyQuote}
               onConfirmPlan={handleConfirmPlan}
               onOpenThemes={() => {
                 setRoute('wallet');
@@ -681,6 +943,7 @@ export function App() {
           {route === 'missions' && (
             <MissionsWorkspace
               missions={state.missions}
+              quests={state.quests}
               todayDate={state.dailyPlan.date}
               isPlanConfirmed={state.dailyPlan.isConfirmed}
               tokens={tokens}
@@ -701,25 +964,21 @@ export function App() {
                   missions: prev.missions.map((m) => (m.id === id ? { ...m, ...patch } : m)),
                 }))
               }
-              onDeleteMission={(id) =>
-                setState((prev) => ({
-                  ...prev,
-                  missions: prev.missions.filter((m) => m.id !== id),
-                }))
-              }
-              onConvertToQuest={(mission) => {
+              onDeleteMission={handleDeleteMission}
+              onConvertToQuest={(mission, questType: QuestType) => {
                 setState((prev) => ({
                   ...prev,
                   quests: [
                     {
                       id: `q-${Date.now()}`,
                       title: mission.title,
-                      description: mission.description || 'Converted from Inbox mission.',
-                      type: 'side',
+                      description: mission.description || 'Promoted from mission.',
+                      type: questType,
                       progressPct: 0,
+                      targetDate: mission.scheduledDate,
                       stages: [
-                        { id: 'qs-1', title: 'Initial milestone', completed: false },
-                        { id: 'qs-2', title: 'Final review', completed: false },
+                        { id: `qs-1-${Date.now()}`, title: 'Initial milestone', completed: false },
+                        { id: `qs-2-${Date.now()}`, title: 'Final review', completed: false },
                       ],
                     },
                     ...prev.quests,
@@ -728,15 +987,48 @@ export function App() {
                     m.id === mission.id ? { ...m, status: 'Archived' } : m,
                   ),
                 }));
-                celebrateBriefly('Converted to Questline!');
+                celebrateBriefly(
+                  `Converted to ${questType === 'main' ? 'Main Story' : 'Side'} Quest!`,
+                );
               }}
               onConfirmPlan={handleConfirmPlan}
+              onAutoOrganizeWorkspace={async () => {
+                const res = await buildWorkspaceCleanupSuggestion(maxSnapshot);
+                if (res.changes.length === 0) return 0;
+                const byId = new Map(res.changes.map((c) => [c.missionId, c]));
+                setState((prev) => ({
+                  ...prev,
+                  missions: prev.missions.map((m) => {
+                    const ch = byId.get(m.id);
+                    if (!ch) return m;
+                    return {
+                      ...m,
+                      title: ch.nextTitle,
+                      emoji: ch.emoji,
+                      category: ch.category,
+                      taskType: ch.taskType,
+                      tags: ch.tags,
+                      ratings: ch.ratings,
+                      priority: ch.priority,
+                      isRewardEligible: ch.isRewardEligible,
+                      scheduledDate: ch.scheduledDate || m.scheduledDate,
+                      scheduledTime: ch.scheduledTime || m.scheduledTime,
+                      reminderEnabled: Boolean(ch.scheduledTime || m.scheduledTime),
+                      status: m.status === 'Inbox' ? 'Planned' : m.status,
+                    };
+                  }),
+                }));
+                celebrateBriefly(`Organized ${res.changes.length} tasks!`);
+                return res.changes.length;
+              }}
             />
           )}
 
           {route === 'focus' && (
             <FocusModeView
               missions={state.missions}
+              focusHistory={state.focusHistory}
+              savedStations={state.savedAudioStations}
               initialMissionId={focusTargetMissionId}
               tokens={tokens}
               onFocusStateChange={(active) => setHamsterMood(active ? 'focus' : 'idle')}
@@ -751,7 +1043,12 @@ export function App() {
                   ),
                 }))
               }
-              onSessionComplete={(mins) => {
+              onRecordFocusSession={(sessionDraft: Omit<FocusSession, 'id'>) => {
+                const mins = Math.max(1, Math.round(sessionDraft.elapsedSeconds / 60));
+                const fullSession: FocusSession = {
+                  ...sessionDraft,
+                  id: `focus-${Date.now()}`,
+                };
                 setState((prev) => {
                   const nextFocus = prev.focusMinutesTotal + mins;
                   const achEval = evaluateAchievements({
@@ -764,11 +1061,33 @@ export function App() {
                   return {
                     ...prev,
                     focusMinutesTotal: nextFocus,
+                    focusHistory: [fullSession, ...prev.focusHistory],
                     achievements: achEval.achievements,
                   };
                 });
-                celebrateBriefly(`${mins}m focus logged!`);
+                celebrateBriefly(`${mins}m focus saved!`);
               }}
+              onDeleteFocusSession={(sessionId) =>
+                setState((prev) => ({
+                  ...prev,
+                  focusHistory: prev.focusHistory.filter((s) => s.id !== sessionId),
+                }))
+              }
+              onSaveAudioStation={(stationDraft: Omit<SavedAudioStation, 'id'>) =>
+                setState((prev) => ({
+                  ...prev,
+                  savedAudioStations: [
+                    { ...stationDraft, id: `st-${Date.now()}` },
+                    ...prev.savedAudioStations,
+                  ],
+                }))
+              }
+              onDeleteAudioStation={(stationId) =>
+                setState((prev) => ({
+                  ...prev,
+                  savedAudioStations: prev.savedAudioStations.filter((st) => st.id !== stationId),
+                }))
+              }
             />
           )}
 
@@ -802,7 +1121,12 @@ export function App() {
                 });
                 return err;
               }}
-              onAdjustCap={(period: PoolPeriod, newCapPaise: number, reason: string) => {
+              onAdjustCap={(
+                period: PoolPeriod,
+                newCapPaise: number,
+                reason: string,
+                syncRemainingToday?: boolean,
+              ) => {
                 setState((prev) => {
                   const revised = applyProspectiveCapChange(
                     prev.pools[period],
@@ -811,9 +1135,12 @@ export function App() {
                     new Date().toISOString(),
                     `adj-${Date.now()}`,
                   );
+                  const nextPool = syncRemainingToday
+                    ? { ...revised.pool, remainingPaise: revised.pool.capPaise }
+                    : revised.pool;
                   return {
                     ...prev,
-                    pools: { ...prev.pools, [period]: revised.pool },
+                    pools: { ...prev.pools, [period]: nextPool },
                     capHistory: [revised.record, ...prev.capHistory],
                   };
                 });
@@ -854,6 +1181,33 @@ export function App() {
                   ],
                 }))
               }
+              onAddExpectedIncome={({
+                expectedAmountPaise,
+                contactId,
+                expectedDate,
+                expectedPaymentMethod,
+              }) =>
+                setState((prev) => ({
+                  ...prev,
+                  expectedIncomes: [
+                    {
+                      id: `inc-exp-${Date.now()}`,
+                      expectedAmountPaise,
+                      contactId,
+                      expectedDate,
+                      expectedPaymentMethod,
+                      status: 'pending',
+                    },
+                    ...prev.expectedIncomes,
+                  ],
+                }))
+              }
+              onDeleteExpectedIncome={(expectedId) =>
+                setState((prev) => ({
+                  ...prev,
+                  expectedIncomes: prev.expectedIncomes.filter((i) => i.id !== expectedId),
+                }))
+              }
               onReconcileExpected={(expectedId) =>
                 setState((prev) => {
                   const target = prev.expectedIncomes.find((i) => i.id === expectedId);
@@ -875,6 +1229,22 @@ export function App() {
                     expectedIncomes: prev.expectedIncomes.map((i) =>
                       i.id === expectedId ? { ...i, status: 'reconciled' } : i,
                     ),
+                    transactions: [
+                      {
+                        id: `tx-rec-${Date.now()}`,
+                        kind: 'income',
+                        totalAmountPaise: target.expectedAmountPaise,
+                        paymentMethod: method,
+                        cashDeltaPaise: method === 'cash' ? target.expectedAmountPaise : 0,
+                        onlineDeltaPaise: method === 'online' ? target.expectedAmountPaise : 0,
+                        savingsDeltaPaise: 0,
+                        categoryOrReason: `Reconciled expected income (${target.expectedDate})`,
+                        contactId: target.contactId,
+                        rewardXpDelta: 0,
+                        occurredAt: new Date().toISOString(),
+                      },
+                      ...prev.transactions,
+                    ],
                   };
                 })
               }
@@ -913,9 +1283,68 @@ export function App() {
               season={state.season}
               seasonArchives={state.seasonArchives}
               transactions={state.transactions}
+              focusHistory={state.focusHistory}
+              capHistory={state.capHistory}
+              notifications={state.notifications}
+              aiConversation={state.aiConversation}
               dailyEfficiencyPct={dailyEfficiency.efficiencyPct}
               focusMinutesTotal={state.focusMinutesTotal}
               tokens={tokens}
+              onCreateQuest={(draft: Omit<Quest, 'id'>) =>
+                setState((prev) => ({
+                  ...prev,
+                  quests: [{ ...draft, id: `q-${Date.now()}` }, ...prev.quests],
+                }))
+              }
+              onUpdateQuest={(questId, patch) =>
+                setState((prev) => ({
+                  ...prev,
+                  quests: prev.quests.map((q) => (q.id === questId ? { ...q, ...patch } : q)),
+                }))
+              }
+              onDeleteQuest={(questId) =>
+                setState((prev) => ({
+                  ...prev,
+                  quests: prev.quests.filter((q) => q.id !== questId),
+                }))
+              }
+              onRevertQuestToMission={(quest) => {
+                setState((prev) => ({
+                  ...prev,
+                  quests: prev.quests.filter((q) => q.id !== quest.id),
+                  missions: [
+                    {
+                      id: `m-from-q-${Date.now()}`,
+                      title: quest.title,
+                      emoji: '🎯',
+                      description: quest.description,
+                      category: 'Knowledge',
+                      taskType: 'main_story',
+                      tags: ['quest'],
+                      ratings: { difficulty: 4, time: 3, importance: 5, effort: 4 },
+                      priority: 'high',
+                      status: 'Planned',
+                      scheduledDate: quest.targetDate || prev.dailyPlan.date,
+                      subtasks: (quest.stages ?? []).map((st, idx) => ({
+                        id: `st-q-${Date.now()}-${idx}`,
+                        title: st.title,
+                        completed: st.completed,
+                      })),
+                      isRewardEligible: true,
+                      wasInConfirmedPlan: !prev.dailyPlan.isConfirmed,
+                      createdAt: new Date().toISOString(),
+                    },
+                    ...prev.missions,
+                  ],
+                }));
+                celebrateBriefly('Converted quest back to Main Story mission!');
+              }}
+              onDeleteFocusSession={(sessionId) =>
+                setState((prev) => ({
+                  ...prev,
+                  focusHistory: prev.focusHistory.filter((s) => s.id !== sessionId),
+                }))
+              }
               onToggleQuestStage={(questId, stageId) =>
                 setState((prev) => ({
                   ...prev,
@@ -1081,10 +1510,27 @@ export function App() {
                 <NotificationCenterPanel
                   quietHours={state.quietHours}
                   notifications={state.notifications}
+                  missions={state.missions}
                   tokens={tokens}
                   onUpdateQuietHours={(next) => setState((prev) => ({ ...prev, quietHours: next }))}
                   onAddNotification={(n: SystemNotification) =>
                     setState((prev) => ({ ...prev, notifications: [n, ...prev.notifications] }))
+                  }
+                  onDeleteNotification={(id) =>
+                    setState((prev) => ({
+                      ...prev,
+                      notifications: prev.notifications.filter((n) => n.id !== id),
+                    }))
+                  }
+                  onToggleMissionAlarm={(missionId, enabled) =>
+                    setState((prev) => ({
+                      ...prev,
+                      missions: prev.missions.map((m) =>
+                        m.id === missionId
+                          ? { ...m, reminderEnabled: enabled, reminderFiredAt: undefined }
+                          : m,
+                      ),
+                    }))
                   }
                 />
               )}

@@ -1,4 +1,4 @@
-# SYSTEM — Personal Life-Management Operating System (`v0.1.0`)
+# SYSTEM — Personal Life-Management Operating System (`v0.2.0`)
 
 ![Built with AI](https://img.shields.io/badge/Built%20with-AI%20Assistance-0047FF?style=flat-square)
 ![TypeScript](https://img.shields.io/badge/TypeScript-React%20%2B%20Vite-FF4D00?style=flat-square)
@@ -26,7 +26,7 @@ npm.cmd run preview
 
 Run **SYSTEM** directly as a native Windows desktop application without starting a separate localhost server:
 
-- **Install or run portable `.exe`**: Download `SYSTEM Setup 0.1.0.exe` (Windows installer) or `SYSTEM 0.1.0.exe` (standalone portable executable) from [GitHub Releases](https://github.com/Musabiqbal/System/releases).
+- **Install or run portable `.exe`**: Download the latest `SYSTEM Setup 0.2.0.exe` (Windows installer) or `SYSTEM 0.2.0.exe` (standalone portable executable) from [GitHub Releases](https://github.com/Musabiqbal/System/releases).
 - **Run from source in Electron**:
 
 ```powershell
@@ -39,7 +39,7 @@ npm.cmd run app:start
 npm.cmd run app:build
 ```
 
-Built binaries are output to `release/` (`SYSTEM Setup 0.1.0.exe` and `SYSTEM 0.1.0.exe`). The desktop wrapper serves the offline production bundle from `app://system.local/index.html` and includes native speech synthesis (`/api/tts`) plus local Ollama bridging (`/api/ollama/*`).
+Built binaries are output to `release/` (`SYSTEM Setup 0.2.0.exe` and `SYSTEM 0.2.0.exe`). The desktop wrapper serves the offline production bundle from `app://system.local/index.html` and includes native speech synthesis (`/api/tts`) plus local Ollama bridging (`/api/ollama/*`).
 
 ## Email Sign-In & Sync
 

@@ -13,11 +13,13 @@ import {
   computeLiveSeasonMetrics,
   confirmDailyPlan,
   evaluateAchievements,
+  getDaysUntilDate,
   getDiscretionarySpendingCapacityPaise,
   getPlayerTitle,
   getWalletSummary,
   isWithinQuietHours,
   purchaseThemeUnlock,
+  recommendBudgetCaps,
   rolloverPoolOnNewPeriod,
   rupeesToPaise,
   shouldPlayAlarmAudio,
@@ -471,5 +473,18 @@ describe('Achievements Auto-Unlock Engine', () => {
     });
     expect(strongEval.rank).toBe('S');
     expect(strongEval.compositeScore).toBe(100);
+  });
+});
+
+describe('12-Day Wallet Budget Cap Math', () => {
+  it('computes ₹30/day cleanly for ₹362.21 across 12 days until next expected income', () => {
+    expect(getDaysUntilDate('2026-12-20', '2026-12-08')).toBe(12);
+    const rec = recommendBudgetCaps({
+      availableCashPlusOnlinePaise: 36221,
+      upcomingKnownExpensesPaise: 0,
+      protectedSavingsReservePaise: 0,
+      daysUntilNextIncome: 12,
+    });
+    expect(rec.suggestedDailyCapPaise).toBe(rupeesToPaise(30));
   });
 });

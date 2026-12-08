@@ -1,7 +1,11 @@
 import {
   calculateMissionXp,
+  cleanAndClassifyTaskInput,
   formatINR,
+  getDaysUntilDate,
   getDiscretionarySpendingCapacityPaise,
+  getLocalTodayYmd,
+  getTaskTypeMeta,
   getWalletSummary,
   recommendBudgetCaps,
   rupeesToPaise,
@@ -14,11 +18,13 @@ import {
   type CapAdjustmentRecord,
   type Contact,
   type DailyPlanSnapshot,
+  type DailyQuoteState,
   type ExpectedIncome,
   type FinancialTransaction,
   type Mission,
   type MissionCategory,
   type MissionRatings,
+  type MissionTaskType,
   type PlayerProfile,
   type PoolPeriod,
   type Quest,
@@ -231,60 +237,66 @@ export function getMaxProactiveBrief(snapshot: MaxSystemSnapshot): string {
   return `Holding steady at ${snapshot.efficiencyPct}% efficiency.`;
 }
 
-export async function suggestMissionClassification(mission: Mission): Promise<{
+export async function suggestMissionClassification(
+  mission: Mission,
+  todayYmd: string = getLocalTodayYmd(),
+): Promise<{
   suggestion: AiSuggestion;
+  refinedTitle: string;
+  emoji: string;
+  taskType: MissionTaskType;
+  tags: string[];
   category: MissionCategory;
   ratings: MissionRatings;
   isRewardEligible: boolean;
   providerLabel: string;
 }> {
-  const lower = mission.title.toLowerCase();
-  let category: MissionCategory = 'Personal';
-  let ratings: MissionRatings = { difficulty: 2, time: 2, importance: 2, effort: 2 };
-  let isRewardEligible = false;
-
-  if (/(study|read|chapter|course|learn|notes|exam|research|sql|react|math|code|physics)/.test(lower)) {
-    category = 'Knowledge';
-    ratings = { difficulty: 4, time: 3, importance: 4, effort: 4 };
-    isRewardEligible = true;
-  } else if (/(build|design|sketch|prototype|write|create|video|portfolio|draw|app)/.test(lower)) {
-    category = 'Creation';
-    ratings = { difficulty: 4, time: 4, importance: 4, effort: 4 };
-    isRewardEligible = true;
-  } else if (/(email|reply|submit|pay|bill|clean|book|call|chore|assignment|fix)/.test(lower)) {
-    category = 'Responsibility';
-    ratings = { difficulty: 2, time: 1, importance: 3, effort: 2 };
-  } else if (/(buy|budget|expense|bank|wallet|save|stationery|notebook|pen)/.test(lower)) {
-    category = 'Financial';
-    ratings = { difficulty: 1, time: 2, importance: 3, effort: 2 };
-  } else if (/(run|walk|gym|sleep|workout|water|meditate|mobility|stretch)/.test(lower)) {
-    category = 'Health';
-    ratings = { difficulty: 2, time: 2, importance: 3, effort: 2 };
-  }
+  const refined = cleanAndClassifyTaskInput(mission.title, todayYmd);
+  const typeMeta = getTaskTypeMeta(refined.taskType);
 
   const aiRes = await invokeConfiguredAiProvider({
     systemInstruction: MAX_SYSTEM_INSTRUCTION,
-    userPrompt: `Classify mission "${mission.title}" (${category}, D${ratings.difficulty}/T${ratings.time}/I${ratings.importance}/E${ratings.effort}) and explain briefly in Max's calm, dry-humour voice.`,
-    contextJson: { missionTitle: mission.title },
+    userPrompt: `Classify mission "${mission.title}" cleanly (${refined.category}, type: ${typeMeta.shortLabel}, proposed title: "${refined.title}") and explain briefly in Max's calm, dry-humour voice.`,
+    contextJson: { missionTitle: mission.title, proposed: refined },
   });
 
-  const xp = calculateMissionXp(ratings);
+  const xp = calculateMissionXp(refined.ratings);
+  const titleChanged = refined.title.toLowerCase() !== mission.title.trim().toLowerCase();
   return {
     providerLabel: aiRes.providerLabel,
-    category,
-    ratings,
-    isRewardEligible,
+    refinedTitle: refined.title,
+    emoji: refined.emoji,
+    taskType: refined.taskType,
+    tags: refined.tags,
+    category: refined.category,
+    ratings: refined.ratings,
+    isRewardEligible: refined.isRewardEligible,
     suggestion: {
       id: `ai-cls-${mission.id}-${Date.now()}`,
       kind: 'classification',
-      title: `Classify "${mission.title}"`,
-      summary: `${category} · D${ratings.difficulty} T${ratings.time} I${ratings.importance} E${ratings.effort} (${xp} XP)${isRewardEligible ? ' · Reward Eligible' : ''}`,
+      title: titleChanged
+        ? `Organize → ${refined.emoji} ${refined.title}`
+        : `Classify "${mission.title}"`,
+      summary: `${typeMeta.shortLabel} · ${refined.category} · D${refined.ratings.difficulty} T${refined.ratings.time} I${refined.ratings.importance} E${refined.ratings.effort} (${xp} XP)${refined.tags.length > 0 ? ` · #${refined.tags.join(' #')}` : ''}`,
       rationale:
         aiRes.text ||
-        `Looks like ${category} work (${xp} XP). Clean ratings, no inflation. Approve if that feels right.`,
+        `Classified under ${typeMeta.shortLabel} (${refined.category}, ${xp} XP). Clean ratings and tags ready.`,
       requiresUserApproval: true,
       status: 'pending',
-      payload: { missionId: mission.id, category, ratings, isRewardEligible },
+      payload: {
+        missionId: mission.id,
+        refinedTitle: refined.title,
+        emoji: refined.emoji,
+        taskType: refined.taskType,
+        tags: refined.tags,
+        category: refined.category,
+        ratings: refined.ratings,
+        isRewardEligible: refined.isRewardEligible,
+        scheduledTime: refined.scheduledTime,
+        recurring: refined.recurringDaily
+          ? { frequency: 'daily', interval: 1 }
+          : undefined,
+      },
     },
   };
 }
@@ -345,11 +357,17 @@ export async function suggestBudgetInsight(params: {
 }): Promise<{ suggestion: AiSuggestion; suggestedDailyCapPaise: number; providerLabel: string }> {
   const summary = getWalletSummary(params.wallet);
   const capacity = getDiscretionarySpendingCapacityPaise(params.pools);
+  const today = getLocalTodayYmd();
+  const nextPending = [...params.expectedIncomes]
+    .filter((i) => i.status === 'pending')
+    .sort((a, b) => a.expectedDate.localeCompare(b.expectedDate))[0];
+  const daysUntilNextIncome = nextPending ? getDaysUntilDate(nextPending.expectedDate, today) : 12;
+
   const rec = recommendBudgetCaps({
     availableCashPlusOnlinePaise: summary.availablePaise,
-    upcomingKnownExpensesPaise: rupeesToPaise(250),
-    protectedSavingsReservePaise: rupeesToPaise(150),
-    daysUntilNextIncome: 12,
+    upcomingKnownExpensesPaise: 0,
+    protectedSavingsReservePaise: 0,
+    daysUntilNextIncome,
   });
 
   const aiRes = await invokeConfiguredAiProvider({
@@ -359,6 +377,7 @@ export async function suggestBudgetInsight(params: {
     contextJson: {
       availableInr: formatINR(summary.availablePaise),
       savingsLockerInr: formatINR(summary.savingsLockerPaise),
+      daysUntilNextIncome,
       currentDailyCapInr: formatINR(params.pools.daily.capPaise),
       discretionaryCapacityInr: formatINR(capacity),
       pendingExpectedIncomes: params.expectedIncomes.filter((i) => i.status === 'pending').length,
@@ -372,14 +391,14 @@ export async function suggestBudgetInsight(params: {
     suggestion: {
       id: `ai-bgt-${Date.now()}`,
       kind: 'budget_reconsider',
-      title: 'Reconsider Daily Cap Proposal',
-      summary: `Current ${formatINR(params.pools.daily.capPaise)}/day → Suggested ${formatINR(rec.suggestedDailyCapPaise)}/day`,
+      title: 'Sync Daily Limit to Wallet & Expected Income',
+      summary: `${formatINR(summary.availablePaise)} ÷ ${daysUntilNextIncome} days → ${formatINR(rec.suggestedDailyCapPaise)}/day (was ${formatINR(params.pools.daily.capPaise)}/day)`,
       rationale:
         aiRes.text ||
-        `With ${formatINR(summary.availablePaise)} actually available (Savings Locker untouched), ${formatINR(rec.suggestedDailyCapPaise)}/day keeps things sustainable without touching reserves.`,
+        `With ${formatINR(summary.availablePaise)} actually available over ${daysUntilNextIncome} days (Savings Locker untouched), ${formatINR(rec.suggestedDailyCapPaise)}/day keeps spending balanced without touching reserves.`,
       requiresUserApproval: true,
       status: 'pending',
-      payload: { suggestedDailyCapPaise: rec.suggestedDailyCapPaise },
+      payload: { suggestedDailyCapPaise: rec.suggestedDailyCapPaise, syncRemainingToday: true },
     },
   };
 }
@@ -428,6 +447,160 @@ export async function suggestRealisticDailyPlan(missions: Mission[]): Promise<{
   };
 }
 
+export interface WorkspaceCleanupChange {
+  missionId: string;
+  previousTitle: string;
+  nextTitle: string;
+  emoji: string;
+  category: MissionCategory;
+  taskType: MissionTaskType;
+  tags: string[];
+  ratings: MissionRatings;
+  isRewardEligible: boolean;
+  priority: 'low' | 'medium' | 'high' | 'critical';
+  scheduledDate?: string;
+  scheduledTime?: string;
+}
+
+export async function buildWorkspaceCleanupSuggestion(snapshot: MaxSystemSnapshot): Promise<{
+  suggestion?: AiSuggestion;
+  changes: WorkspaceCleanupChange[];
+  reply: string;
+  providerLabel: string;
+}> {
+  const open = snapshot.missions.filter(
+    (m) => m.status === 'Inbox' || m.status === 'Planned' || m.status === 'In Progress',
+  );
+  const todayYmd = snapshot.dailyPlan.date || getLocalTodayYmd();
+  const changes: WorkspaceCleanupChange[] = [];
+
+  for (const m of open) {
+    const refined = cleanAndClassifyTaskInput(m.title, todayYmd);
+    const hasPromptNoise =
+      /^(?:a\s+new\s+(?:mission|task)|make\s+|create\s+|i\s+(?:have|need)\s+to)|today\s+today/i.test(
+        m.title.trim(),
+      );
+    const nextTitle = hasPromptNoise ? refined.title : m.title;
+    const needsCategoryFix =
+      (m.category === 'Personal' && refined.category !== 'Personal') || m.status === 'Inbox';
+    const needsMeta =
+      hasPromptNoise ||
+      needsCategoryFix ||
+      !m.emoji ||
+      !m.taskType ||
+      !m.tags ||
+      m.tags.length === 0;
+
+    if (needsMeta) {
+      changes.push({
+        missionId: m.id,
+        previousTitle: m.title,
+        nextTitle,
+        emoji: m.emoji || refined.emoji,
+        category: needsCategoryFix ? refined.category : m.category,
+        taskType: m.taskType || refined.taskType,
+        tags: m.tags && m.tags.length > 0 ? m.tags : refined.tags,
+        ratings: m.status === 'Inbox' || needsCategoryFix ? refined.ratings : m.ratings,
+        isRewardEligible: m.isRewardEligible || refined.isRewardEligible,
+        priority: m.priority === 'medium' ? refined.priority : m.priority,
+        scheduledDate: m.scheduledDate || refined.scheduledDate || todayYmd,
+        scheduledTime: m.scheduledTime || refined.scheduledTime,
+      });
+    }
+  }
+
+  if (changes.length === 0) {
+    return {
+      changes: [],
+      providerLabel: 'Max Organizer',
+      reply:
+        'Checked all open missions—everything already has clean titles, types, categories, emojis, and tags.',
+    };
+  }
+
+  return {
+    changes,
+    providerLabel: 'Max Workspace Organizer',
+    reply: `Audited ${open.length} open task${open.length === 1 ? '' : 's'} and staged ${changes.length} cleanup upgrade${changes.length === 1 ? '' : 's'} (creative titles, Main Story vs Habit types, emojis, and #tags). Approve the card to tidy your board cleanly.`,
+    suggestion: {
+      id: `ai-org-${Date.now()}`,
+      kind: 'organize_workspace',
+      title: `Auto-Organize & Clean ${changes.length} Task${changes.length === 1 ? '' : 's'}`,
+      summary: changes
+        .slice(0, 4)
+        .map((c) => `${c.emoji} ${c.nextTitle} (${getTaskTypeMeta(c.taskType).shortLabel})`)
+        .join(' · '),
+      rationale:
+        'Strips verbose prompt wording, upgrades core study work to Main Story, classifies habits/exercise, and attaches emojis + #tags.',
+      requiresUserApproval: true,
+      status: 'pending',
+      payload: { changes },
+    },
+  };
+}
+
+export async function generateDailyQuote(snapshot: MaxSystemSnapshot): Promise<DailyQuoteState> {
+  const today = getLocalTodayYmd();
+  const userTurns = snapshot.recentConversation
+    .filter((m) => m.role === 'user')
+    .slice(-5)
+    .map((m) => m.text);
+  const firstName =
+    snapshot.userIdentity.fullName &&
+    snapshot.userIdentity.fullName !== 'Demo Profile' &&
+    snapshot.userIdentity.fullName !== 'Demo Explorer' &&
+    snapshot.userIdentity.fullName !== 'DEMO.01'
+      ? snapshot.userIdentity.fullName.split(' ')[0]
+      : snapshot.player.callsign;
+  const openPlanned = snapshot.missions.filter(
+    (m) => m.status === 'Planned' || m.status === 'In Progress',
+  );
+  const bigContext = buildBigContextPayload(snapshot);
+
+  const aiRes = await invokeConfiguredAiProvider({
+    systemInstruction: MAX_SYSTEM_INSTRUCTION,
+    userPrompt: `Write ONE short inspiring/witty daily quote (max 22 words, no hashtags, plain sentence) addressed to ${firstName} referencing their recent chats/goals/current focus if helpful.`,
+    contextJson: {
+      recentUserMessages: userTurns,
+      focusMissions: openPlanned.slice(0, 3).map((m) => m.title),
+      interests: snapshot.userIdentity.interestsAndGoals,
+      occupation: snapshot.userIdentity.occupation,
+      ...bigContext.player,
+    },
+  });
+
+  if (aiRes.text) {
+    return {
+      date: today,
+      text: aiRes.text.replace(/^["']|["']$/g, '').trim(),
+      providerLabel: aiRes.providerLabel,
+      generatedAt: new Date().toISOString(),
+    };
+  }
+
+  const recentStudy = userTurns.find((t) => /(study|math|program|code|exam|learn)/i.test(t));
+  const recentHabit = userTurns.find((t) => /(water|gym|exercise|run|habit|sleep)/i.test(t));
+  const leadMission = openPlanned[0];
+  let quote = `${firstName}, clarity comes from doing the next right thing cleanly—not naming ten things perfectly.`;
+  if (recentStudy || leadMission?.category === 'Knowledge') {
+    quote = `${firstName}, every 25-minute Main Story study block compounds faster than an entire week of planning.`;
+  } else if (recentHabit) {
+    quote = `${firstName}, small daily habits hold the floor steady while bigger quests get built.`;
+  } else if (snapshot.userIdentity.occupation) {
+    quote = `${firstName}, treat today like ${snapshot.userIdentity.occupation} craft: calm focus beats frantic multitasking.`;
+  } else if (userTurns.length > 0) {
+    const snippet = userTurns[userTurns.length - 1].slice(0, 42);
+    quote = `Still keeping an eye on "${snippet}${userTurns[userTurns.length - 1].length > 42 ? '...' : ''}"—steady focus wins today, ${firstName}.`;
+  }
+
+  return {
+    date: today,
+    text: quote,
+    providerLabel: 'Max Daily Thought',
+    generatedAt: new Date().toISOString(),
+  };
+}
+
 export async function askMaxGrounded(
   question: string,
   snapshot: MaxSystemSnapshot,
@@ -465,29 +638,103 @@ export async function askMaxGrounded(
     };
   }
 
-  // 2) Natural-language Inbox capture ("Add <task> to inbox")
-  const captureMatch = question.match(
-    /^(?:add|capture|create)\s+(.+?)(?:\s+to\s+(?:inbox|tasks|missions))?$/i,
-  );
-  if (captureMatch && captureMatch[1].trim().length > 1) {
-    const cleanTitle = captureMatch[1].trim();
+  // 2) Auto-organize / Clean My Mess intent
+  if (
+    /(clean\s*(?:my\s*)?mess|organize\s*(?:my\s*)?(?:tasks|missions|everything|app|workspace)?|tidy\s*(?:up|my)?|classify\s*all|sort\s*everything)/i.test(
+      question.trim(),
+    )
+  ) {
+    const cleanup = await buildWorkspaceCleanupSuggestion(snapshot);
+    return {
+      providerLabel: cleanup.providerLabel,
+      reply: cleanup.reply,
+      proposedSuggestion: cleanup.suggestion,
+    };
+  }
+
+  // 3) Smart Natural-Language Task Creation & Clarifying Intake
+  const isExplicitCaptureIntent =
+    /^(?:add|capture|create|make|schedule|plan|remind me to|a new mission|a new task|i have to|i need to|i want to)\b/i.test(
+      question.trim(),
+    );
+  if (isExplicitCaptureIntent && question.trim().length > 4) {
+    const refined = cleanAndClassifyTaskInput(
+      question,
+      snapshot.dailyPlan.date || getLocalTodayYmd(),
+    );
+    const typeMeta = getTaskTypeMeta(refined.taskType);
+
+    // Optional AI creative title upgrade if an external LLM is online
+    let creativeTitle = refined.title;
+    let extraNote = '';
+    const bigContext = buildBigContextPayload(snapshot);
+    const aiNameRes = await invokeConfiguredAiProvider({
+      systemInstruction:
+        'You turn messy user task prompts into crisp, creative, organized mission titles. Reply in plain JSON ONLY: {"title":"...","question":"optional short clarifying question about time or questline if time missing"}. Keep title 3-7 words, no quotes/markdown.',
+      userPrompt: `User prompt: "${question}". Proposed title: "${refined.title}". Category: ${refined.category}. Type: ${typeMeta.shortLabel}. Time: ${refined.scheduledTime || 'unspecified'}.`,
+      contextJson: { activeQuests: bigContext.quests },
+    });
+    if (aiNameRes.text) {
+      try {
+        const jsonMatch = aiNameRes.text.match(/\{[\s\S]*\}/);
+        if (jsonMatch) {
+          const parsed = JSON.parse(jsonMatch[0]) as { title?: string; question?: string };
+          if (parsed.title && parsed.title.trim().length >= 3) {
+            creativeTitle = parsed.title.trim();
+          }
+          if (parsed.question && parsed.question.trim().length >= 4) {
+            extraNote = ` ${parsed.question.trim()}`;
+          }
+        }
+      } catch {
+        // use deterministic creative title cleanly
+      }
+    }
+
+    const coreRaw = question
+      .replace(/^(?:add|capture|create|make)\s+/i, '')
+      .replace(/\s+to\s+(?:inbox|tasks|missions)$/i, '')
+      .trim();
+    const xp = calculateMissionXp(refined.ratings);
+    const timeFollowup = refined.scheduledTime
+      ? `Scheduled for ${refined.scheduledDate} at ${refined.scheduledTime} with an alarm.`
+      : `I didn't see an exact time yet—what time should I set the alarm for (or pick one when editing)?`;
     const nudge =
       inbox.length >= 4
-        ? ` We already have ${inbox.length} items sitting in Inbox, by the way—let's actually triage them soon.`
+        ? ` Also, ${inbox.length} Inbox items are still waiting whenever you want me to clean up.`
         : '';
+
     return {
-      providerLabel: 'Max Intent Router',
-      reply: `Staged "${cleanTitle}" for your Inbox. Approve it whenever you're ready.${nudge}`,
+      providerLabel: aiNameRes.text ? aiNameRes.providerLabel : 'Max Task Architect',
+      reply: `Prepared ${refined.emoji} "${creativeTitle}" as ${typeMeta.shortLabel} (${refined.category}, +${xp} XP).${extraNote || ` ${timeFollowup}`} Approve the card to add it cleanly.${nudge}`,
       callOutBadDecision: inbox.length >= 4,
       proposedSuggestion: {
         id: `ai-cap-${Date.now()}`,
         kind: 'classification',
-        title: `Capture "${cleanTitle}"`,
-        summary: 'Add straight to Task Inbox (unrated, <5s)',
-        rationale: 'Staged by Max from conversation.',
+        title: `Create "${coreRaw}" → ${refined.emoji} ${creativeTitle}`,
+        summary: `${typeMeta.shortLabel} · ${refined.category} · ${refined.scheduledDate ?? 'Today'}${refined.scheduledTime ? ` at ${refined.scheduledTime}` : ''} (+${xp} XP)`,
+        rationale: refined.scheduledTime
+          ? `Creatively named, auto-classified (${typeMeta.shortLabel}), tagged #${refined.tags.join(' #')}, and armed for ${refined.scheduledTime}.`
+          : `Auto-classified as ${typeMeta.shortLabel} with #${refined.tags.join(' #') || 'task'}. You can set an exact alarm time right after approving.`,
         requiresUserApproval: true,
         status: 'pending',
-        payload: { createTitle: cleanTitle },
+        payload: {
+          createTitle: creativeTitle,
+          emoji: refined.emoji,
+          taskType: refined.taskType,
+          tags: refined.tags,
+          category: refined.category,
+          ratings: refined.ratings,
+          priority: refined.priority,
+          isRewardEligible: refined.isRewardEligible,
+          scheduledDate: refined.scheduledDate,
+          scheduledTime: refined.scheduledTime,
+          reminderEnabled: Boolean(refined.scheduledTime),
+          recurring: refined.recurringDaily
+            ? { frequency: 'daily', interval: 1 }
+            : undefined,
+          status: refined.scheduledTime || refined.taskType === 'main_story' ? 'Planned' : 'Inbox',
+        },
       },
     };
   }

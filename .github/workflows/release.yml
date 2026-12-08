@@ -43,15 +43,16 @@ jobs:
           set -euo pipefail
           TAG="${GITHUB_REF_NAME}"
           if [[ "$TAG" != v* ]]; then
-            TAG="v0.1.0"
+            TAG="v0.2.0"
           fi
+          VER="${TAG#v}"
           shopt -s nullglob
           ASSETS=(release/*.exe)
           if [ ${#ASSETS[@]} -eq 0 ]; then
             echo "No .exe artifacts found in release/"
             exit 1
           fi
-          NOTES="Windows desktop builds for SYSTEM $TAG: Windows installer (SYSTEM Setup 0.1.0.exe) and standalone portable app (SYSTEM 0.1.0.exe)."
+          NOTES="Windows desktop builds for SYSTEM $TAG: Windows installer (SYSTEM Setup $VER.exe) and standalone portable app (SYSTEM $VER.exe)."
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" "${ASSETS[@]}" --clobber
           elif [[ "${GITHUB_REF_NAME}" == v* ]]; then

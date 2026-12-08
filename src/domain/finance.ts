@@ -254,6 +254,25 @@ export function applyProspectiveCapChange(
   };
 }
 
+export function getLocalTodayYmd(date: Date = new Date()): string {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, '0');
+  const d = String(date.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+export function getDaysUntilDate(
+  targetYmd: string,
+  todayYmd: string = getLocalTodayYmd(),
+): number {
+  const [ty, tm, td] = todayYmd.split('-').map(Number);
+  const [ey, em, ed] = targetYmd.split('-').map(Number);
+  if (!ty || !tm || !td || !ey || !em || !ed) return 1;
+  const todayUtc = Date.UTC(ty, tm - 1, td);
+  const targetUtc = Date.UTC(ey, em - 1, ed);
+  return Math.max(1, Math.round((targetUtc - todayUtc) / 86_400_000));
+}
+
 export interface BudgetRecommendationInput {
   availableCashPlusOnlinePaise: number;
   upcomingKnownExpensesPaise: number;
@@ -275,13 +294,13 @@ export function recommendBudgetCaps(input: BudgetRecommendationInput): {
       input.protectedSavingsReservePaise,
   );
 
-  // Round down to nearest ₹5 (500 paise) for clean practical allowances
-  const roundToFiveRupees = (paise: number) => Math.max(0, Math.floor(paise / 500) * 500);
+  // Round to whole ₹1 (100 paise) so wallet / remaining-days math stays exact and intuitive (e.g. ₹362.21 / 12 = ₹30)
+  const roundToRupee = (paise: number) => Math.max(0, Math.round(paise / 100) * 100);
 
   const rawDaily = safeSpendablePaise / days;
-  const suggestedDailyCapPaise = roundToFiveRupees(rawDaily);
-  const suggestedWeeklyCapPaise = roundToFiveRupees(Math.min(safeSpendablePaise, rawDaily * 7));
-  const suggestedMonthlyCapPaise = roundToFiveRupees(Math.min(safeSpendablePaise, rawDaily * 30));
+  const suggestedDailyCapPaise = roundToRupee(rawDaily);
+  const suggestedWeeklyCapPaise = roundToRupee(Math.min(safeSpendablePaise, rawDaily * 7));
+  const suggestedMonthlyCapPaise = roundToRupee(Math.min(safeSpendablePaise, rawDaily * 30));
 
   return {
     safeSpendablePaise,

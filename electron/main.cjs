@@ -1,10 +1,12 @@
-const { app, BrowserWindow, Menu, protocol, shell } = require('electron');
+const { app, BrowserWindow, Menu, protocol, session, shell } = require('electron');
 const path = require('node:path');
 const fs = require('node:fs');
 const { MsEdgeTTS, OUTPUT_FORMAT } = require('msedge-tts');
 
 const DIST_DIR = path.join(__dirname, '..', 'dist');
 const ICON_PATH = path.join(__dirname, '..', 'build', 'icon.png');
+
+app.setAppUserModelId('com.musabiqbal.system');
 
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -190,6 +192,24 @@ app.on('second-instance', () => {
 });
 
 app.whenReady().then(() => {
+  // Allow desktop notifications and microphone/audio seamlessly for app://system.local
+  session.defaultSession.setPermissionRequestHandler((_wc, permission, callback) => {
+    callback(
+      permission === 'notifications' ||
+        permission === 'media' ||
+        permission === 'mediaKeySystem',
+    );
+  });
+
+  // Supply a clean HTTPS referer for embedded YouTube players in Focus Audio Studio
+  session.defaultSession.webRequest.onBeforeSendHeaders(
+    { urls: ['https://*.youtube.com/*', 'https://*.youtube-nocookie.com/*'] },
+    (details, callback) => {
+      details.requestHeaders.Referer = 'https://system.local/';
+      callback({ requestHeaders: details.requestHeaders });
+    },
+  );
+
   protocol.handle('app', async (request) => {
     const url = new URL(request.url);
     if (url.pathname === '/api/tts') {

@@ -1,5 +1,6 @@
 import {
   calculateMissionXp,
+  getLocalTodayYmd,
   rupeesToPaise,
   type Achievement,
   type AiChatMessage,
@@ -8,8 +9,10 @@ import {
   type CapAdjustmentRecord,
   type Contact,
   type DailyPlanSnapshot,
+  type DailyQuoteState,
   type ExpectedIncome,
   type FinancialTransaction,
+  type FocusSession,
   type Mission,
   type PlayerProfile,
   type PoolPeriod,
@@ -17,6 +20,7 @@ import {
   type QuietHoursConfig,
   type RewardEconomyConfig,
   type RewardXpEntry,
+  type SavedAudioStation,
   type SeasonConfig,
   type SeasonSummary,
   type SystemNotification,
@@ -47,6 +51,9 @@ export interface SystemDemoState {
   capHistory: CapAdjustmentRecord[];
   rewardXpLedger: RewardXpEntry[];
   focusMinutesTotal: number;
+  focusHistory: FocusSession[];
+  savedAudioStations: SavedAudioStation[];
+  dailyQuote?: DailyQuoteState;
   rewardConfig: RewardEconomyConfig;
   quietHours: QuietHoursConfig;
   notifications: SystemNotification[];
@@ -255,6 +262,8 @@ export function createInitialDemoState(): SystemDemoState {
       { id: 'dq-2', title: 'Log all spending accurately today', xpReward: 10, completed: true },
     ],
     focusMinutesTotal: 150,
+    focusHistory: [],
+    savedAudioStations: [],
     missions: [m1, m2, m3, m4, m5, m6, m7, m8],
     dailyPlan: {
       date: '2026-12-07',
@@ -527,7 +536,7 @@ export function createInitialDemoState(): SystemDemoState {
  * Clean, empty personal workspace for real user data (clearly distinct from DEMO_DATA).
  */
 export function createFreshLiveWorkspace(callsign = 'Explorer'): SystemDemoState {
-  const today = new Date().toISOString().slice(0, 10);
+  const today = getLocalTodayYmd();
   const monthKey = today.slice(0, 7);
 
   return {
@@ -638,6 +647,8 @@ export function createFreshLiveWorkspace(callsign = 'Explorer'): SystemDemoState
     capHistory: [],
     rewardXpLedger: [],
     focusMinutesTotal: 0,
+    focusHistory: [],
+    savedAudioStations: [],
     rewardConfig: {
       xpPerRupee: 10,
       dailyRewardCapPaise: rupeesToPaise(40),

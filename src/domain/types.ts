@@ -51,15 +51,32 @@ export interface MissionRatings {
   effort: Rating1To5;
 }
 
+export type MissionTaskType =
+  | 'main_story'
+  | 'extra_study'
+  | 'side_quest'
+  | 'daily_habit'
+  | 'exercise'
+  | 'creative'
+  | 'deep_work'
+  | 'errand';
+
 export interface Mission {
   id: string;
   title: string;
+  emoji?: string;
+  taskType?: MissionTaskType;
+  tags?: string[];
   description?: string;
   category: MissionCategory;
   ratings: MissionRatings;
   estimatedMinutes?: number;
   deadline?: string; // ISO date or datetime
   scheduledDate?: string; // YYYY-MM-DD
+  scheduledTime?: string; // HH:mm 24h local time
+  reminderEnabled?: boolean;
+  reminderMinutesBefore?: number;
+  reminderFiredAt?: string;
   priority: 'low' | 'medium' | 'high' | 'critical';
   status: MissionStatus;
   notes?: string;
@@ -158,9 +175,33 @@ export interface FocusSession {
   elapsedSeconds: number;
   status: 'running' | 'paused' | 'completed' | 'stopped_early';
   notes: string;
-  ambience: 'none' | 'rain' | 'lab_hum' | 'lofi_grid';
+  ambience:
+    | 'none'
+    | 'rain'
+    | 'fireplace'
+    | 'forest'
+    | 'deep_space'
+    | 'lab_hum'
+    | 'lofi_grid'
+    | 'url_stream';
+  streamTitle?: string;
+  streamUrl?: string;
   startedAt: string;
   endedAt?: string;
+}
+
+export interface SavedAudioStation {
+  id: string;
+  title: string;
+  url: string;
+  kind: 'stream' | 'podcast' | 'embed';
+}
+
+export interface DailyQuoteState {
+  date: string;
+  text: string;
+  providerLabel: string;
+  generatedAt: string;
 }
 
 export interface Achievement {
@@ -316,7 +357,8 @@ export interface AiSuggestion {
     | 'daily_plan'
     | 'budget_reconsider'
     | 'review'
-    | 'memory_note';
+    | 'memory_note'
+    | 'organize_workspace';
   title: string;
   summary: string;
   rationale: string;

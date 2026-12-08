@@ -2,7 +2,9 @@ import { describe, expect, it } from 'vitest';
 import { createFreshLiveWorkspace, createInitialDemoState } from '../../db/demoSeed';
 import {
   askMaxGrounded,
+  buildWorkspaceCleanupSuggestion,
   generateDailyBriefing,
+  generateDailyQuote,
   generateRealityCheck,
   getDefaultAiConfig,
   getMaxProactiveBrief,
@@ -10,6 +12,7 @@ import {
   testActiveAiConnection,
   type MaxSystemSnapshot,
 } from '../../services/aiAssistantService';
+import { cleanAndClassifyTaskInput } from '../../domain';
 import { resolveEffectiveActivity } from '../../modules/ai-hamster/HamsterMascotSvg';
 import { extractIdentityDeterministic } from '../../services/userIdentityExtractor';
 
@@ -141,5 +144,44 @@ describe('Max AI Persona, Big Context & Long-Term Memory', () => {
     expect(resolveEffectiveActivity('celebrating', 'command', 'auto')).toBe('celebrate_cheer');
     expect(resolveEffectiveActivity('focus', 'command', 'auto')).toBe('focus_zen');
     expect(resolveEffectiveActivity('idle', 'command', 'wheel_sprint')).toBe('wheel_sprint');
+  });
+
+  it('creatively names & classifies messy study prompts, sets times, cleans workspace, and builds daily quote', async () => {
+    const refined = cleanAndClassifyTaskInput(
+      'a new mission. i have to study math unit 1 today at 6pm',
+      '2026-12-08',
+    );
+    expect(refined.category).toBe('Knowledge');
+    expect(refined.taskType).toBe('main_story');
+    expect(refined.emoji).toBe('📐');
+    expect(refined.scheduledTime).toBe('18:00');
+    expect(refined.title).not.toContain('a new mission');
+    expect(refined.tags).toEqual(expect.arrayContaining(['study', 'math']));
+
+    const habit = cleanAndClassifyTaskInput('Drink water 1', '2026-12-08');
+    expect(habit.category).toBe('Health');
+    expect(habit.taskType).toBe('daily_habit');
+    expect(habit.recurringDaily).toBe(true);
+
+    const messySnapshot = makeSnapshot();
+    messySnapshot.missions = [
+      {
+        ...messySnapshot.missions[0],
+        id: 'm-messy',
+        title: 'a new task to study introduction to programing today today',
+        category: 'Personal',
+        emoji: undefined,
+        taskType: undefined,
+        tags: undefined,
+      },
+    ];
+    const cleanup = await buildWorkspaceCleanupSuggestion(messySnapshot);
+    expect(cleanup.changes).toHaveLength(1);
+    expect(cleanup.changes[0].category).toBe('Knowledge');
+    expect(cleanup.changes[0].taskType).toBe('main_story');
+    expect(cleanup.changes[0].nextTitle).toContain('Programming');
+
+    const quote = await generateDailyQuote(messySnapshot);
+    expect(quote.text.length).toBeGreaterThan(10);
   });
 });

@@ -17,17 +17,20 @@ import {
   VolumeX,
   Wand2,
 } from 'lucide-react';
-import type {
-  AiChatMessage,
-  AiSuggestion,
-  QuietHoursConfig,
-  UserIdentityDossier,
+import {
+  MISSION_TASK_TYPES,
+  type AiChatMessage,
+  type AiSuggestion,
+  type MissionTaskType,
+  type QuietHoursConfig,
+  type UserIdentityDossier,
 } from '../../domain';
 import type { DirectionTokens } from '../../design-system/directions';
 import { isSupabaseConfigured } from '../../db/supabaseClient';
 import type { ActiveAccountSession } from '../../db/storageRepository';
 import {
   askMaxGrounded,
+  buildWorkspaceCleanupSuggestion,
   detectLocalOllamaStatus,
   generateDailyBriefing,
   generateRealityCheck,
@@ -116,6 +119,9 @@ export function HamsterAiHub({
   const [heroActivity, setHeroActivity] = useState<HamsterActivity>('auto');
   const [lookOffset, setLookOffset] = useState<{ x: number; y: number } | undefined>(undefined);
   const [petCount, setPetCount] = useState(0);
+  const [proposalDrafts, setProposalDrafts] = useState<
+    Record<string, { scheduledDate?: string; scheduledTime?: string; taskType?: MissionTaskType }>
+  >({});
   const [heroQuip, setHeroQuip] = useState<string | null>(null);
   const [ollamaInfo, setOllamaInfo] = useState<{
     online: boolean;
@@ -192,6 +198,25 @@ export function HamsterAiHub({
     onAddSuggestion(res.suggestion);
     setBusy(false);
     onSetMood('idle');
+  };
+
+  const runWorkspaceCleanup = async () => {
+    setBusy(true);
+    onSetMood('thinking');
+    const res = await buildWorkspaceCleanupSuggestion(snapshot);
+    onAppendChatMessage({
+      id: `msg-org-${Date.now()}`,
+      role: 'max',
+      text: res.reply,
+      providerLabel: res.providerLabel,
+      createdAt: new Date().toISOString(),
+    });
+    if (res.suggestion) {
+      onAddSuggestion(res.suggestion);
+    }
+    setBusy(false);
+    onSetMood('idle');
+    speakReply(res.reply);
   };
 
   const runDailyBriefing = async () => {
@@ -479,6 +504,15 @@ export function HamsterAiHub({
             >
               Budget Check
             </button>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => void runWorkspaceCleanup()}
+              className={`${tokens.secondaryButtonClass} px-3.5 py-2 flex items-center gap-1.5 disabled:opacity-50`}
+            >
+              <Wand2 className={`w-3.5 h-3.5 ${tokens.accentCyan}`} />
+              Clean My Mess
+            </button>
           </div>
         </div>
       </div>
@@ -535,7 +569,7 @@ export function HamsterAiHub({
                 type="text"
                 value={prompt}
                 onChange={(e) => setPrompt(e.target.value)}
-                placeholder='Ask Max, or say "Remember exams start Dec 15" / "Add buy sketchbook to inbox"'
+                placeholder='Tell Max to create a timed task, "Clean my mess", or "Remember exams start Dec 15"'
                 className={`${tokens.inputClass} flex-1 px-3.5 py-2.5 text-sm`}
               />
               {isVoiceInputSupported() && (
@@ -854,31 +888,108 @@ export function HamsterAiHub({
                 No pending proposals. Max never changes tasks, memory, or budgets without your nod.
               </p>
             ) : (
-              <div className="space-y-2.5 max-h-56 overflow-y-auto pr-1">
-                {activePending.map((s) => (
-                  <div key={s.id} className={`${tokens.mutedPanelClass} p-3 space-y-1.5`}>
-                    <div className="font-display font-semibold text-sm">{s.title}</div>
-                    <div className={`font-mono text-xs ${tokens.accentCyan}`}>{s.summary}</div>
-                    <p className={`text-xs ${tokens.textSecondary}`}>{s.rationale}</p>
-                    <div className="flex items-center gap-2 pt-1">
-                      <button
-                        type="button"
-                        onClick={() => onApproveSuggestion(s)}
-                        className={`${tokens.primaryButtonClass} px-3 py-1 flex items-center gap-1`}
-                      >
-                        <Check className="w-3.5 h-3.5" />
-                        Approve &amp; Apply
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => onDismissSuggestion(s.id)}
-                        className={`font-mono text-xs ${tokens.textMuted} hover:underline`}
-                      >
-                        Dismiss
-                      </button>
+              <div className="space-y-2.5 max-h-72 overflow-y-auto pr-1">
+                {activePending.map((s) => {
+                  const p = (s.payload ?? {}) as {
+                    createTitle?: string;
+                    scheduledDate?: string;
+                    scheduledTime?: string;
+                    taskType?: MissionTaskType;
+                  };
+                  const draft = proposalDrafts[s.id] ?? {};
+                  const canTuneTask = s.kind === 'classification' && Boolean(p.createTitle);
+                  return (
+                    <div key={s.id} className={`${tokens.mutedPanelClass} p-3 space-y-1.5`}>
+                      <div className="font-display font-semibold text-sm">{s.title}</div>
+                      <div className={`font-mono text-xs ${tokens.accentCyan}`}>{s.summary}</div>
+                      <p className={`text-xs ${tokens.textSecondary}`}>{s.rationale}</p>
+                      {canTuneTask && (
+                        <div className="grid grid-cols-3 gap-1.5 pt-1 text-[11px] font-mono">
+                          <select
+                            value={draft.taskType ?? p.taskType ?? 'main_story'}
+                            onChange={(e) =>
+                              setProposalDrafts((prev) => ({
+                                ...prev,
+                                [s.id]: {
+                                  ...prev[s.id],
+                                  taskType: e.target.value as MissionTaskType,
+                                },
+                              }))
+                            }
+                            aria-label="Task type"
+                            className={`${tokens.inputClass} px-1.5 py-1 text-[11px]`}
+                          >
+                            {MISSION_TASK_TYPES.map((t) => (
+                              <option key={t.id} value={t.id}>
+                                {t.emoji} {t.shortLabel}
+                              </option>
+                            ))}
+                          </select>
+                          <input
+                            type="date"
+                            value={draft.scheduledDate ?? p.scheduledDate ?? ''}
+                            onChange={(e) =>
+                              setProposalDrafts((prev) => ({
+                                ...prev,
+                                [s.id]: { ...prev[s.id], scheduledDate: e.target.value },
+                              }))
+                            }
+                            aria-label="Scheduled date"
+                            className={`${tokens.inputClass} px-1.5 py-1 text-[11px]`}
+                          />
+                          <input
+                            type="time"
+                            value={draft.scheduledTime ?? p.scheduledTime ?? ''}
+                            onChange={(e) =>
+                              setProposalDrafts((prev) => ({
+                                ...prev,
+                                [s.id]: { ...prev[s.id], scheduledTime: e.target.value },
+                              }))
+                            }
+                            aria-label="Alarm time"
+                            className={`${tokens.inputClass} px-1.5 py-1 text-[11px]`}
+                          />
+                        </div>
+                      )}
+                      <div className="flex items-center gap-2 pt-1">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (canTuneTask) {
+                              const nextTime = draft.scheduledTime ?? p.scheduledTime;
+                              const nextDate = draft.scheduledDate ?? p.scheduledDate;
+                              const nextType = draft.taskType ?? p.taskType;
+                              onApproveSuggestion({
+                                ...s,
+                                payload: {
+                                  ...p,
+                                  scheduledDate: nextDate,
+                                  scheduledTime: nextTime || undefined,
+                                  taskType: nextType,
+                                  reminderEnabled: Boolean(nextTime),
+                                  status: nextTime || nextType === 'main_story' ? 'Planned' : 'Inbox',
+                                },
+                              });
+                            } else {
+                              onApproveSuggestion(s);
+                            }
+                          }}
+                          className={`${tokens.primaryButtonClass} px-3 py-1 flex items-center gap-1`}
+                        >
+                          <Check className="w-3.5 h-3.5" />
+                          Approve &amp; Apply
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onDismissSuggestion(s.id)}
+                          className={`font-mono text-xs ${tokens.textMuted} hover:underline`}
+                        >
+                          Dismiss
+                        </button>
+                      </div>
                     </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </div>

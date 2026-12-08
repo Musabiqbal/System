@@ -1,4 +1,4 @@
-import { ArrowRight, Compass, Lock, Sparkles, Timer } from 'lucide-react';
+import { ArrowRight, CalendarDays, Compass, Lock, Quote, RefreshCw, Sparkles, Timer } from 'lucide-react';
 import {
   calculateDailyEfficiency,
   formatINR,
@@ -6,6 +6,7 @@ import {
   getWalletSummary,
   type BudgetPool,
   type DailyPlanSnapshot,
+  type DailyQuoteState,
   type Mission,
   type PlayerProfile,
   type PoolPeriod,
@@ -33,11 +34,14 @@ interface DashboardOverviewProps {
   quests: Quest[];
   wallet: WalletBalances;
   pools: Record<PoolPeriod, BudgetPool>;
+  dailyQuote?: DailyQuoteState;
   tokens: DirectionTokens;
   onCaptureTitle: (title: string) => void;
   onToggleComplete: (missionId: string) => void;
   onToggleSubtask: (missionId: string, subtaskId: string) => void;
   onUpdateMission: (missionId: string, patch: Partial<Mission>) => void;
+  onDeleteMission?: (missionId: string) => void;
+  onRefreshDailyQuote?: () => Promise<void>;
   onConfirmPlan: () => void;
   onOpenThemes?: () => void;
   onFocusMission?: (missionId: string) => void;
@@ -59,22 +63,27 @@ export function DashboardOverview({
   quests,
   wallet,
   pools,
+  dailyQuote,
   tokens,
   onCaptureTitle,
   onToggleComplete,
   onToggleSubtask,
   onUpdateMission,
+  onDeleteMission,
+  onRefreshDailyQuote,
   onConfirmPlan,
   onOpenThemes,
   onFocusMission,
   onNavigate,
 }: DashboardOverviewProps) {
-  const todayMissions = missions.filter(
-    (m) =>
-      m.status === 'Planned' ||
-      m.status === 'In Progress' ||
-      (m.status === 'Completed' && m.scheduledDate === dailyPlan.date),
-  );
+  const todayMissions = missions
+    .filter(
+      (m) =>
+        m.status === 'Planned' ||
+        m.status === 'In Progress' ||
+        (m.status === 'Completed' && m.scheduledDate === dailyPlan.date),
+    )
+    .sort((a, b) => (a.scheduledTime ?? '99:99').localeCompare(b.scheduledTime ?? '99:99'));
   const topOpenMission = todayMissions.find((m) => m.status !== 'Completed');
   const inboxCount = missions.filter((m) => m.status === 'Inbox').length;
   const openCount = todayMissions.filter((m) => m.status !== 'Completed').length;
@@ -82,7 +91,7 @@ export function DashboardOverview({
   const walletSummary = getWalletSummary(wallet);
   const poolCapacity = getDiscretionarySpendingCapacityPaise(pools);
   const spendCapacity = Math.min(walletSummary.availablePaise, poolCapacity);
-  const leadQuest = quests[0];
+  const leadQuest = quests.find((q) => q.type === 'main') ?? quests[0];
 
   const hour = new Date().getHours();
   const timeGreeting = hour < 12 ? 'Good morning' : hour < 17 ? 'Good afternoon' : 'Good evening';
@@ -107,14 +116,46 @@ export function DashboardOverview({
             {inboxCount > 0 ? `${inboxCount} awaiting Inbox triage` : 'Inbox tidy'}
           </p>
         </div>
-        <button
-          type="button"
-          onClick={() => onNavigate('ai_settings')}
-          className={`${tokens.secondaryButtonClass} px-3 py-1.5 flex items-center gap-1.5 text-xs`}
-        >
-          <Sparkles className={`w-3.5 h-3.5 ${tokens.accentOrange}`} />
-          Open Max AI Hub
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => onNavigate('missions')}
+            className={`${tokens.secondaryButtonClass} px-3 py-1.5 flex items-center gap-1.5 text-xs`}
+          >
+            <CalendarDays className={`w-3.5 h-3.5 ${tokens.accentBlue}`} />
+            Calendar &amp; Plan
+          </button>
+          <button
+            type="button"
+            onClick={() => onNavigate('ai_settings')}
+            className={`${tokens.secondaryButtonClass} px-3 py-1.5 flex items-center gap-1.5 text-xs`}
+          >
+            <Sparkles className={`w-3.5 h-3.5 ${tokens.accentOrange}`} />
+            Open Max AI Hub
+          </button>
+        </div>
+      </div>
+
+      {/* Max Daily Quote */}
+      <div className={`${tokens.mutedPanelClass} px-4 py-2.5 flex items-center justify-between gap-3`}>
+        <div className="flex items-center gap-2.5 min-w-0">
+          <Quote className={`w-4 h-4 shrink-0 ${tokens.accentOrange}`} />
+          <p className={`text-xs sm:text-sm italic truncate ${tokens.textSecondary}`}>
+            {dailyQuote?.text ||
+              `${cleanName}, start with one Main Story block today—your future self keeps score cleanly.`}
+          </p>
+        </div>
+        {onRefreshDailyQuote && (
+          <button
+            type="button"
+            onClick={() => void onRefreshDailyQuote()}
+            title="Generate a fresh quote from Max & your chats"
+            className={`shrink-0 inline-flex items-center gap-1 font-mono text-[11px] ${tokens.accentBlue} hover:underline`}
+          >
+            <RefreshCw className="w-3 h-3" />
+            New Quote
+          </button>
+        )}
       </div>
 
       {/* Quick Capture */}
@@ -243,6 +284,7 @@ export function DashboardOverview({
                 onToggleComplete={onToggleComplete}
                 onToggleSubtask={onToggleSubtask}
                 onUpdateMission={onUpdateMission}
+                onDeleteMission={onDeleteMission}
               />
             ))}
           </div>
